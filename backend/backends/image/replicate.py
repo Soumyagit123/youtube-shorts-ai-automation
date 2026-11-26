@@ -12,7 +12,7 @@ import requests
 import asyncio
 
 from backends.base import ImageBackend
-from core.config_manager import config
+from core.utils import get_user_conf
 
 logger = logging.getLogger("ghost.image.replicate")
 
@@ -32,27 +32,32 @@ class ReplicateBackend(ImageBackend):
     def is_local(self) -> bool:
         return False
 
-    async def generate(self, prompt: str, output_path: str, width: int, height: int) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        output_path: str,
+        width: int,
+        height: int,
+        user_config: dict | None = None,
+    ) -> str:
         """
-        Generate an image using the Replicate API.
+        Generate an image using the Replicate API with per-user token isolation.
         """
         import replicate as replicate_sdk
 
-        api_key = config.get("api_keys.replicate", "")
+        api_key = get_user_conf("api_keys.replicate", user_config, "")
         if not api_key:
             raise RuntimeError("Replicate API key not configured")
 
-        # Set API token in environment (required by replicate SDK)
-        os.environ["REPLICATE_API_TOKEN"] = api_key
-
-        model = config.get("image.replicate_model", "stability-ai/sdxl")
+        model = get_user_conf("image.replicate_model", user_config, "stability-ai/sdxl")
 
         logger.info(f"Replicate: model={model}, size={width}x{height}")
         logger.debug(f"  Prompt: {prompt[:80]}…")
 
         try:
             def _generate():
-                return replicate_sdk.run(
+                client = replicate_sdk.Client(api_token=api_key)
+                return client.run(
                     model,
                     input={
                         "prompt": prompt,
@@ -89,7 +94,7 @@ class ReplicateBackend(ImageBackend):
 
     def validate_config(self, config_data: dict) -> tuple[bool, str]:
         """Check that Replicate API key is configured."""
-        api_key = config.get("api_keys.replicate", "")
+        api_key = get_user_conf("api_keys.replicate", config_data, "")
         if not api_key:
             return (False, "Replicate API key required. Get one at replicate.com")
         return (True, "")

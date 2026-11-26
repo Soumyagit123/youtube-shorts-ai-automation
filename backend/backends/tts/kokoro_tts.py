@@ -6,11 +6,12 @@ on first use (cached by the kokoro package).  Good English quality,
 limited Hindi support.
 """
 
+import asyncio
 import logging
+import os
 import subprocess
 
 from backends.base import TTSBackend
-from core.config_manager import config
 
 logger = logging.getLogger("ghost.tts.kokoro")
 
@@ -30,7 +31,13 @@ class KokoroTTS(TTSBackend):
     def is_local(self) -> bool:
         return True
 
-    async def synthesize(self, text: str, language: str, output_path: str) -> str:
+    async def synthesize(
+        self,
+        text: str,
+        language: str,
+        output_path: str,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Synthesize text using Kokoro TTS.
 
@@ -41,49 +48,35 @@ class KokoroTTS(TTSBackend):
         import soundfile as sf
         import numpy as np
 
-        # Kokoro language codes: "a" = American English
         if language.lower() in ("hi", "hindi"):
             logger.warning("Kokoro TTS has limited Hindi support — using English voice.")
-            lang_code = "a"
-        else:
-            lang_code = "a"  # American English
-
-        # Voice selection
-        voice = "af_heart"  # default female voice
+        lang_code = "a"
+        voice = "af_heart"
 
         logger.info(f"Kokoro TTS: voice={voice}, lang={lang_code}, text={len(text)} chars")
 
         try:
-            pipeline = KPipeline(lang_code=lang_code)
+            def _synth():
+                pipeline = KPipeline(lang_code=lang_code)
+                all_samples = []
+                for _, _, audio in pipeline(text, voice=voice):
+                    all_samples.append(audio)
+                if not all_samples:
+                    raise RuntimeError("Kokoro TTS generated no audio samples")
+                combined = np.concatenate(all_samples)
+                wav_path = output_path.replace(".mp3", ".wav") if output_path.endswith(".mp3") else output_path
+                sf.write(wav_path, combined, 24000)
+                if output_path.endswith(".mp3"):
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-i", wav_path, "-codec:a", "libmp3lame",
+                         "-q:a", "2", output_path],
+                        check=True,
+                        capture_output=True,
+                    )
+                    if os.path.exists(wav_path) and wav_path != output_path:
+                        os.remove(wav_path)
 
-            # Generate audio samples
-            all_samples = []
-            for _, _, audio in pipeline(text, voice=voice):
-                all_samples.append(audio)
-
-            if not all_samples:
-                raise RuntimeError("Kokoro TTS generated no audio samples")
-
-            # Concatenate all samples
-            combined = np.concatenate(all_samples)
-
-            # Save as WAV first
-            wav_path = output_path.replace(".mp3", ".wav") if output_path.endswith(".mp3") else output_path
-            sf.write(wav_path, combined, 24000)
-
-            # Convert to MP3 if needed
-            if output_path.endswith(".mp3"):
-                subprocess.run(
-                    ["ffmpeg", "-y", "-i", wav_path, "-codec:a", "libmp3lame",
-                     "-q:a", "2", output_path],
-                    check=True,
-                    capture_output=True,
-                )
-                # Clean up temp WAV
-                import os
-                if os.path.exists(wav_path) and wav_path != output_path:
-                    os.remove(wav_path)
-
+            await asyncio.to_thread(_synth)
             logger.info(f"Kokoro TTS: saved → {output_path}")
             return output_path
 

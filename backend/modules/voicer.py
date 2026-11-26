@@ -107,8 +107,8 @@ async def run_voiceover(
 
     log.info(f"Generating voiceover with {backend.name} ({len(text)} chars, lang={language})")
 
-    # Await the async synthesize method
-    result = await backend.synthesize(text, language, str(output_path))
+    # Await the async synthesize method with per-user config
+    result = await backend.synthesize(text, language, str(output_path), user_config=user_config)
 
     log.info(f"Voiceover saved → {result}")
     return Path(result)

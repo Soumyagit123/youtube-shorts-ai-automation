@@ -7,6 +7,7 @@ This is the DEFAULT backend — refactored from the original image_gen.py.
 Pipeline: DreamshaperXL → KSampler → VAEDecode → 4K Upscale → SaveImage
 """
 
+import asyncio
 import copy
 import json
 import logging
@@ -19,6 +20,7 @@ import requests
 
 from backends.base import ImageBackend
 from core.config_manager import config
+from core.utils import get_user_conf
 
 logger = logging.getLogger("ghost.image.comfyui")
 
@@ -41,8 +43,8 @@ class ComfyUIBackend(ImageBackend):
     def is_local(self) -> bool:
         return True
 
-    def _get_url(self) -> str:
-        return config.get("image.comfyui_url", "http://127.0.0.1:8188")
+    def _get_url(self, user_config: dict | None = None) -> str:
+        return get_user_conf("image.comfyui_url", user_config, "http://127.0.0.1:8188")
 
     def _get_workflow_path(self) -> Path:
         """Path to workflow_api.json in project root."""
@@ -129,24 +131,61 @@ class ComfyUIBackend(ImageBackend):
         except Exception as exc:
             logger.warning(f"Could not free ComfyUI models: {exc}")
 
-    async def generate(self, prompt: str, output_path: str, width: int, height: int) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        output_path: str,
+        width: int,
+        height: int,
+        user_config: dict | None = None,
+    ) -> str:
         """
-        Generate a single image via ComfyUI pipeline.
+        Generate a single image via ComfyUI pipeline (non-blocking).
         """
         logger.info(f"ComfyUI: generating image → {output_path}")
         logger.debug(f"  Prompt: {prompt[:80]}…")
 
-        base_workflow = self._load_workflow()
-        wf = self._inject_prompt(base_workflow, prompt)
-        prompt_id = self._submit_prompt(wf)
-        images_info = self._wait_for_job(prompt_id)
-        self._download_image(images_info[0], output_path)
+        def _run_sync():
+            base_workflow = self._load_workflow()
+            wf = self._inject_prompt(base_workflow, prompt)
+            url = self._get_url(user_config)
+            client_id = str(uuid.uuid4())
+            resp = requests.post(f"{url}/prompt", json={"prompt": wf, "client_id": client_id}, timeout=30)
+            resp.raise_for_status()
+            prompt_id = resp.json().get("prompt_id")
+            if not prompt_id:
+                raise RuntimeError(f"ComfyUI did not return a prompt_id: {resp.json()}")
+            for _ in range(MAX_POLL_RETRIES):
+                time.sleep(POLL_INTERVAL)
+                hresp = requests.get(f"{url}/history/{prompt_id}", timeout=10)
+                hresp.raise_for_status()
+                history = hresp.json()
+                if prompt_id in history:
+                    outputs = history[prompt_id].get("outputs", {})
+                    for node_id in ["9", *outputs.keys()]:
+                        node_out = outputs.get(str(node_id), {})
+                        if "images" in node_out:
+                            info = node_out["images"][0]
+                            vresp = requests.get(
+                                f"{url}/view",
+                                params={
+                                    "filename": info["filename"],
+                                    "subfolder": info.get("subfolder", ""),
+                                    "type": info.get("type", "output"),
+                                },
+                                timeout=30,
+                            )
+                            vresp.raise_for_status()
+                            with open(output_path, "wb") as f:
+                                f.write(vresp.content)
+                            return output_path
+            raise TimeoutError(f"ComfyUI job {prompt_id} did not complete in time.")
 
-        return output_path
+        return await asyncio.to_thread(_run_sync)
 
     def validate_config(self, config_data: dict) -> tuple[bool, str]:
         """Check if ComfyUI server is reachable."""
-        url = self._get_url()
+        url = self._get_url(config_data)
         try:
             resp = requests.get(f"{url}/system_stats", timeout=5)
             resp.raise_for_status()

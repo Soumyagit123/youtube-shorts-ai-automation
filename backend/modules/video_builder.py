@@ -1,65 +1,52 @@
 """
-modules/video_builder.py — FFmpeg Direct Video Assembly (9:16) + ASS Subtitles
-================================================================================
-Takes a list of images and an MP3 audio file and assembles a 1080×1920
-(9:16) YouTube Short with:
+modules/video_builder.py — FFmpeg Direct Video Assembly (9:16) + Word-Synced Karaoke Subtitles
+==============================================================================================
+Assembles a 1080×1920 (9:16) YouTube Short with:
   - Ken Burns zoom effect per image (via FFmpeg zoompan filter)
-  - ASS subtitle overlay with word-by-word timing
-  - All operations via FFmpeg subprocess — no MoviePy dependency
-
-Returns the Path to the final rendered MP4 in output/.
-
-Speed comparison:
-  MoviePy (old): 3–5 minutes for 60s Short
-  FFmpeg direct: 25–45 seconds for 60s Short
+  - Automated EDL dead-silence trimming (FFmpeg silenceremove when word timings aren't fixed)
+  - Word-level synced karaoke ASS subtitles (using Edge-TTS WordBoundary JSON when available,
+    falling back to clean word-chunk timing)
+  - Optional background music mixing with automatic volume ducking
+  - All operations via FFmpeg subprocess — zero MoviePy dependency
 """
 
+import asyncio
+import json
 import os
 import re
+import shutil
 import subprocess
-import tempfile
 import sys
-import asyncio
 from pathlib import Path
 
-# -- Bundle Support --
-BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOCAL_FFMPEG = os.path.join(BASE_DIR, "ffmpeg", "ffmpeg.exe")
 LOCAL_FFPROBE = os.path.join(BASE_DIR, "ffmpeg", "ffprobe.exe")
 FFMPEG = LOCAL_FFMPEG if os.path.exists(LOCAL_FFMPEG) else "ffmpeg"
 FFPROBE = LOCAL_FFPROBE if os.path.exists(LOCAL_FFPROBE) else "ffprobe"
 
-from config import (
-    get_logger,
-    VIDEO_WIDTH,
-    VIDEO_HEIGHT,
-    VIDEO_FPS,
-)
+from config import VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH, get_logger
+from core.utils import get_user_conf
 
 log = get_logger("video_builder")
 
 # ── Subtitle styling ──────────────────────────────────────────────────────────
-WORDS_PER_CHUNK = 4         # Words shown at once
+WORDS_PER_CHUNK = 4
 ASS_FONT_NAME = "Arial"
-ASS_FONT_SIZE = 18
-ASS_PRIMARY_COLOR = "&H00FFFFFF"   # White (ASS uses AABBGGRR format)
-ASS_OUTLINE_COLOR = "&H00000000"   # Black
-ASS_OUTLINE_WIDTH = 2
+ASS_FONT_SIZE = 54                 # Crisp readable size at 1080x1920 PlayRes
+ASS_PRIMARY_COLOR = "&H0000FFFF"   # Active karaoke highlight (Yellow in AABBGGRR)
+ASS_SECONDARY_COLOR = "&H00FFFFFF" # Unspoken text (White)
+ASS_OUTLINE_COLOR = "&H00000000"   # Black outline
+ASS_OUTLINE_WIDTH = 4
 
-
-# ── Helper: strip emojis ──────────────────────────────────────────────────────
 
 def _strip_emojis(text: str) -> str:
-    """Remove emojis and problematic Unicode symbols."""
-    return re.sub(r'[^\w\s.,!?"\'\-\+\=]', '', text)
+    """Remove emojis and problematic Unicode symbols while keeping Latin/Devanagari."""
+    return re.sub(r"[^\w\s.,!?'\"\-+=]", "", text)
 
-
-# ── Helper: get audio duration via ffprobe ────────────────────────────────────
 
 def get_audio_duration(audio_path: str | Path) -> float:
-    """
-    Get duration of an audio file in seconds using ffprobe.
-    """
+    """Get duration of an audio file in seconds using ffprobe."""
     cmd = [
         FFPROBE,
         "-v", "error",
@@ -67,44 +54,25 @@ def get_audio_duration(audio_path: str | Path) -> float:
         "-of", "default=noprint_wrappers=1:nokey=1",
         str(audio_path),
     ]
-
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr}")
-
     return float(result.stdout.strip())
 
 
-# ── ASS Subtitle Generation ──────────────────────────────────────────────────
+def _seconds_to_ass_time(seconds: float) -> str:
+    """Convert seconds to ASS time format: H:MM:SS.CC"""
+    seconds = max(0.0, seconds)
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    cs = int((seconds % 1) * 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
-def _generate_ass_subtitles(
-    text: str,
-    audio_duration: float,
-    output_path: str | Path,
-) -> str:
-    """
-    Generate an ASS subtitle file from text with word-level timing.
-    """
-    # Clean text
-    clean_text = _strip_emojis(text).strip()
-    if not clean_text:
-        clean_text = "Ghost Creator AI"
 
-    # Split into word chunks
-    words = clean_text.split()
-    chunks: list[str] = []
-    for i in range(0, len(words), WORDS_PER_CHUNK):
-        chunk_words = words[i:i + WORDS_PER_CHUNK]
-        chunks.append(" ".join(chunk_words))
-
-    if not chunks:
-        chunks = [clean_text]
-
-    chunk_duration = audio_duration / len(chunks)
-
-    # ASS header
-    ass_content = f"""[Script Info]
-Title: Ghost Creator AI Subtitles
+def _ass_header() -> str:
+    return f"""[Script Info]
+Title: YT-Short Creator AI Subtitles
 ScriptType: v4.00+
 PlayResX: {VIDEO_WIDTH}
 PlayResY: {VIDEO_HEIGHT}
@@ -112,23 +80,81 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{ASS_FONT_NAME},{ASS_FONT_SIZE},{ASS_PRIMARY_COLOR},&H000000FF,{ASS_OUTLINE_COLOR},&H80000000,1,0,0,0,100,100,0,0,1,{ASS_OUTLINE_WIDTH},1,2,40,40,80,1
+Style: Default,{ASS_FONT_NAME},{ASS_FONT_SIZE},{ASS_PRIMARY_COLOR},{ASS_SECONDARY_COLOR},{ASS_OUTLINE_COLOR},&H80000000,1,0,0,0,100,100,0,0,1,{ASS_OUTLINE_WIDTH},2,2,60,60,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-    for idx, chunk_text in enumerate(chunks):
-        start_time = idx * chunk_duration
-        end_time = (idx + 1) * chunk_duration
 
+def _generate_karaoke_ass_from_timings(
+    word_timings: list[dict],
+    output_path: str | Path,
+) -> str:
+    """
+    Build word-level synced karaoke ASS subtitles using captured WordBoundary
+    timestamps (`[{"word": str, "start": float, "end": float}, ...]`).
+    """
+    ass_content = _ass_header()
+    chunks = [word_timings[i:i + WORDS_PER_CHUNK] for i in range(0, len(word_timings), WORDS_PER_CHUNK)]
+
+    for group in chunks:
+        if not group:
+            continue
+        start_time = group[0]["start"]
+        end_time = max(group[-1]["end"], start_time + 0.15)
         start_str = _seconds_to_ass_time(start_time)
         end_str = _seconds_to_ass_time(end_time)
 
-        # Escape special ASS characters
-        safe_text = chunk_text.replace("\\", "\\\\")
+        karaoke_parts = []
+        for item in group:
+            dur_cs = max(int(round((item["end"] - item["start"]) * 100)), 5)
+            safe_word = _strip_emojis(str(item["word"])).replace("\\", "\\\\").strip()
+            if safe_word:
+                karaoke_parts.append(f"{{\\kf{dur_cs}}}{safe_word}")
 
-        ass_content += f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{safe_text}\n"
+        if karaoke_parts:
+            line_text = " ".join(karaoke_parts)
+            ass_content += f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{line_text}\n"
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(ass_content)
+
+    log.info(f"ASS karaoke subtitles: {len(chunks)} synced groups → {output_path}")
+    return str(output_path)
+
+
+def _generate_ass_subtitles(
+    text: str,
+    audio_duration: float,
+    output_path: str | Path,
+    word_timings: list[dict] | None = None,
+) -> str:
+    """
+    Generate an ASS subtitle file. Uses exact word-level karaoke timings if
+    provided and ASCII/Latin-friendly, otherwise falls back to evenly timed chunks.
+    """
+    if word_timings:
+        sample = " ".join(str(w.get("word", "")) for w in word_timings[:10])
+        # Use exact word timings if they are Latin/English (renders cleanly in Arial)
+        if any("a" <= ch.lower() <= "z" for ch in sample):
+            return _generate_karaoke_ass_from_timings(word_timings, output_path)
+
+    clean_text = _strip_emojis(text).strip() or "YT-Short Creator AI"
+    words = clean_text.split()
+    chunks = [" ".join(words[i:i + WORDS_PER_CHUNK]) for i in range(0, len(words), WORDS_PER_CHUNK)] or [clean_text]
+    chunk_duration = audio_duration / len(chunks)
+
+    ass_content = _ass_header()
+    for idx, chunk_text in enumerate(chunks):
+        start_str = _seconds_to_ass_time(idx * chunk_duration)
+        end_str = _seconds_to_ass_time((idx + 1) * chunk_duration)
+        safe_text = chunk_text.replace("\\", "\\\\")
+        # Even karaoke highlight across words in chunk
+        chunk_words = safe_text.split()
+        per_word_cs = max(int((chunk_duration * 100) / max(len(chunk_words), 1)), 5)
+        karaoke_line = " ".join(f"{{\\kf{per_word_cs}}}{w}" for w in chunk_words)
+        ass_content += f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{karaoke_line}\n"
 
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(ass_content)
@@ -137,36 +163,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return str(output_path)
 
 
-def _seconds_to_ass_time(seconds: float) -> str:
-    """Convert seconds to ASS time format: H:MM:SS.CC"""
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    cs = int((seconds % 1) * 100)
-    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
-
-
-# ── FFmpeg helper ─────────────────────────────────────────────────────────────
-
 def _run_ffmpeg_sync(cmd: list[str], step_name: str) -> None:
-    """Run an FFmpeg command synchronously (intended for threads)."""
     log.debug(f"FFmpeg [{step_name}]: {' '.join(cmd[:6])}…")
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=600,  # 10 minute timeout per step
-    )
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if result.returncode != 0:
         log.error(f"FFmpeg [{step_name}] stderr: {result.stderr[-500:]}")
         raise RuntimeError(f"FFmpeg [{step_name}] failed: {result.stderr[-300:]}")
 
+
 async def _run_ffmpeg(cmd: list[str], step_name: str) -> None:
-    """Run an FFmpeg command asynchronously via a thread."""
     await asyncio.to_thread(_run_ffmpeg_sync, cmd, step_name)
 
-
-# ── Public API ────────────────────────────────────────────────────────────────
 
 async def build_video(
     image_paths: list[Path],
@@ -176,23 +183,54 @@ async def build_video(
     workspace_dir: Path,
     output_filename: str = "final_short.mp4",
     english_subtitle_text: str = "",
+    user_config: dict | None = None,
 ) -> Path:
     """
-    Assemble the final 1080×1920 Short from images + audio + subtitles.
+    Assemble the final 1080×1920 Short from images + audio + synced karaoke subtitles.
     """
     out_path = workspace_dir / output_filename
     log.info(f"Building video: {title!r} (FFmpeg direct)")
 
-    # Use English subtitles if provided, fallback to voiceover_text
     sub_text = english_subtitle_text or voiceover_text
-
-    # Create temp directory for intermediate files
     temp_dir = workspace_dir / "ffmpeg_build"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
+    # Check if Edge-TTS captured word-level timings
+    word_timings = None
+    timings_path = Path(audio_path).with_suffix(".words.json")
+    if timings_path.exists():
+        try:
+            with open(timings_path, "r", encoding="utf-8") as tf:
+                word_timings = json.load(tf)
+        except Exception:
+            word_timings = None
+
+    trim_silence = bool(get_user_conf("pipeline.trim_silence", user_config, True))
+    bgm_enabled = bool(get_user_conf("pipeline.bgm_enabled", user_config, False))
+    bgm_path = str(get_user_conf("pipeline.bgm_path", user_config, "") or "").strip()
+
     try:
-        # ── Get audio duration ────────────────────────────────────────────
-        total_duration = get_audio_duration(str(audio_path))
+        effective_audio = Path(audio_path)
+
+        # ── STEP 0 (EDL): Trim dead silences when not using fixed word timings ─
+        if trim_silence and not word_timings:
+            trimmed_audio = temp_dir / "voiceover_trimmed.mp3"
+            trim_cmd = [
+                FFMPEG, "-y",
+                "-i", str(audio_path),
+                "-af", "silenceremove=stop_periods=-1:stop_duration=0.45:stop_threshold=-38dB",
+                "-c:a", "libmp3lame", "-q:a", "2",
+                str(trimmed_audio),
+            ]
+            try:
+                await _run_ffmpeg(trim_cmd, "edl_silence_trim")
+                if trimmed_audio.exists() and trimmed_audio.stat().st_size > 1000:
+                    effective_audio = trimmed_audio
+                    log.info("  Step 0 (EDL): Dead silences trimmed ✓")
+            except Exception as exc:
+                log.warning(f"Silence trim skipped ({exc})")
+
+        total_duration = get_audio_duration(str(effective_audio))
         log.info(f"Audio duration: {total_duration:.2f}s")
 
         n = len(image_paths)
@@ -204,10 +242,7 @@ async def build_video(
         for idx, img_path in enumerate(image_paths, start=1):
             scene_path = temp_dir / f"scene_{idx:02d}.mp4"
             log.info(f"  Step 1: Ken Burns zoom → scene {idx}/{n}")
-
-            # Calculate zoompan frames: duration * fps
-            d_frames = int(duration_per_image * VIDEO_FPS)
-
+            d_frames = max(int(duration_per_image * VIDEO_FPS), 1)
             cmd = [
                 FFMPEG, "-y",
                 "-loop", "1",
@@ -224,7 +259,7 @@ async def build_video(
                 "-c:v", "libx264",
                 "-pix_fmt", "yuv420p",
                 "-r", str(VIDEO_FPS),
-                str(scene_path)
+                str(scene_path),
             ]
             await _run_ffmpeg(cmd, f"ken_burns_{idx}")
             scene_clips.append(scene_path)
@@ -238,66 +273,55 @@ async def build_video(
                 f.write(f"file '{safe_path}'\n")
 
         concat_path = temp_dir / "concatenated.mp4"
-        cmd = [
+        await _run_ffmpeg([
             FFMPEG, "-y",
-            "-f", "concat",
-            "-safe", "0",
+            "-f", "concat", "-safe", "0",
             "-i", str(concat_list_path),
             "-c", "copy",
-            str(concat_path)
-        ]
-        await _run_ffmpeg(cmd, "concatenate")
+            str(concat_path),
+        ], "concatenate")
 
-        # ── STEP 3: Mix audio ─────────────────────────────────────────────
+        # ── STEP 3: Mix voiceover (+ optional ducked BGM) ─────────────────
         no_subs_path = temp_dir / "no_subs.mp4"
-        cmd = [
-            FFMPEG, "-y",
-            "-i", str(concat_path),
-            "-i", str(audio_path),
-            "-c:v", "copy",
-            "-c:a", "aac",
-            "-shortest",
-            str(no_subs_path),
-        ]
-        await _run_ffmpeg(cmd, "mix_audio")
-        log.info("  Step 4: Audio mixed")
+        if bgm_enabled and bgm_path and Path(bgm_path).exists():
+            await _run_ffmpeg([
+                FFMPEG, "-y",
+                "-i", str(concat_path),
+                "-i", str(effective_audio),
+                "-stream_loop", "-1", "-i", bgm_path,
+                "-filter_complex", "[2:a]volume=0.08[bgm];[1:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+                "-map", "0:v", "-map", "[aout]",
+                "-c:v", "copy", "-c:a", "aac", "-shortest",
+                str(no_subs_path),
+            ], "mix_audio_bgm")
+            log.info("  Step 3: Voiceover + ducked BGM mixed ✓")
+        else:
+            await _run_ffmpeg([
+                FFMPEG, "-y",
+                "-i", str(concat_path),
+                "-i", str(effective_audio),
+                "-c:v", "copy", "-c:a", "aac", "-shortest",
+                str(no_subs_path),
+            ], "mix_audio")
+            log.info("  Step 3: Audio mixed ✓")
 
-        # ── STEP 5: Generate ASS subtitles ────────────────────────────────
+        # ── STEP 4: Generate word-synced karaoke ASS subtitles ────────────
         ass_path = temp_dir / "subtitles.ass"
-        _generate_ass_subtitles(sub_text, total_duration, ass_path)
-        log.info("  Step 5: ASS subtitles generated")
+        _generate_ass_subtitles(sub_text, total_duration, ass_path, word_timings=word_timings)
 
-        # ── STEP 6: Burn subtitles ────────────────────────────────────────
+        # ── STEP 5: Burn subtitles ────────────────────────────────────────
         ass_filter_path = str(ass_path).replace("\\", "/").replace(":", "\\:")
-        cmd = [
+        await _run_ffmpeg([
             FFMPEG, "-y",
             "-i", str(no_subs_path),
             "-vf", f"ass='{ass_filter_path}'",
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", "18",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
             "-c:a", "copy",
             str(out_path),
-        ]
-        await _run_ffmpeg(cmd, "burn_subtitles")
-        log.info("  Step 6: Subtitles burned")
-
+        ], "burn_subtitles")
         log.info(f"Video rendered → {out_path}")
         return out_path
 
     finally:
         log.debug("Cleaning up temp FFmpeg files …")
-        import shutil
-        try:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        except Exception:
-            pass
-
-
-if __name__ == "__main__":
-    test_audio = Path("voiceover.mp3")
-    if test_audio.exists():
-        dur = get_audio_duration(str(test_audio))
-        print(f"Audio duration: {dur:.2f}s")
-    else:
-        print(f"No test audio at {test_audio}")
+        shutil.rmtree(temp_dir, ignore_errors=True)

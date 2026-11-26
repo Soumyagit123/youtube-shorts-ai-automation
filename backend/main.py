@@ -15,22 +15,61 @@ sys.path.append(str(BASE_DIR))
 sys.path.append(str(SITE_PACKAGES))
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Depends, Security, Header
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Depends, Security, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from supabase import create_client, Client
 
 from config import get_logger, OUTPUT_DIR
 from core.config_manager import config
+from core.scheduler import autopilot_scheduler
+from modules.packager import generate_packaging
 from modules.pipeline_runner import PipelineRunner
+from modules.youtube_api import (
+    build_auth_url,
+    exchange_code_for_tokens,
+    fetch_video_analytics,
+    fetch_video_comments,
+    is_youtube_oauth_connected,
+    reply_to_comment,
+    upload_video_via_api,
+)
+
+async def _scheduled_trigger(user_id: str):
+    state = get_user_state(user_id)
+    if state["running"]:
+        log.warning(f"Scheduled run skipped for {user_id}: pipeline already running.")
+        return
+    runner = get_user_runner(user_id)
+    user_config = config.load_user_config(user_id)
+    sched = autopilot_scheduler.get_schedule(user_id)
+    user_config.setdefault("pipeline", {})["auto_publish"] = sched.get("auto_publish", False)
+    job_id = str(uuid.uuid4())
+    state["running"] = True
+    state["progress"] = 0
+    state["logs"] = ["[INFO] Autopilot scheduled run started..."]
+    state["current_video_url"] = None
+    state["abort"] = False
+    state["job_id"] = job_id
+    await runner.run(
+        user_id=user_id,
+        topic=None,
+        lang=user_config.get("pipeline", {}).get("language", "hi"),
+        mode="full",
+        user_config=user_config,
+        job_id=job_id,
+    )
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup logic
     asyncio.create_task(manager.broadcast_logs())
+    autopilot_scheduler.start(_scheduled_trigger)
     yield
     # Shutdown logic
+    autopilot_scheduler.stop()
 
 app = FastAPI(title="Ghost Creator AI SaaS API", lifespan=lifespan)
 log = get_logger("api")
@@ -255,8 +294,183 @@ async def run_pipeline(req: RunRequest, background_tasks: BackgroundTasks, user:
     # Load user-specific settings for the run
     user_config = config.load_user_config(user_id)
 
-    background_tasks.add_task(runner.run, user_id=user_id, topic=req.topic, lang=req.language, mode=req.mode, user_config=user_config)
+    background_tasks.add_task(
+        runner.run,
+        user_id=user_id,
+        topic=req.topic,
+        lang=req.language,
+        mode=req.mode,
+        user_config=user_config,
+        job_id=job_id,
+    )
     return {"status": "started", "job_id": job_id}
+
+@app.get("/api/jobs")
+async def list_jobs(user: dict = Depends(get_current_user)):
+    """Return the authenticated user's recent video_jobs history."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    if not supabase:
+        return []
+    try:
+        res = (
+            supabase.table("video_jobs")
+            .select("*")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .limit(30)
+            .execute()
+        )
+        return res.data or []
+    except Exception as e:
+        log.error(f"Failed to list jobs: {e}")
+        return []
+
+class PackagingPreviewRequest(BaseModel):
+    topic: str
+    title: Optional[str] = None
+
+@app.post("/api/packaging/preview")
+async def preview_packaging(req: PackagingPreviewRequest, user: dict = Depends(get_current_user)):
+    """Run Title & Thumbnail PAIR CHECK preview on demand."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    return await generate_packaging(
+        topic=req.topic,
+        base_title=req.title or req.topic,
+        voiceover_text=req.topic,
+        user_config=user_config,
+    )
+
+@app.get("/api/schedule")
+async def get_schedule(user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    return autopilot_scheduler.get_schedule(user_id)
+
+@app.post("/api/schedule")
+async def update_schedule(data: dict, user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    saved = autopilot_scheduler.save_schedule(user_id, data)
+    return {"status": "saved", "schedule": saved}
+
+# --- YouTube Data API v3 OAuth, Publish & Analytics ---
+_oauth_states: dict[str, str] = {}  # state_token -> user_id
+
+@app.get("/api/youtube/status")
+async def youtube_status(user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    oauth = user_config.get("youtube_oauth", {}) or {}
+    return {
+        "connected": is_youtube_oauth_connected(user_config),
+        "channel_id": oauth.get("channel_id", ""),
+        "channel_title": oauth.get("channel_title", ""),
+    }
+
+@app.get("/api/youtube/auth")
+async def youtube_auth(user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    state_token = str(uuid.uuid4())
+    _oauth_states[state_token] = user_id
+    redirect_uri = os.getenv("YOUTUBE_REDIRECT_URI", "http://localhost:8000/api/youtube/callback")
+    try:
+        auth_url = build_auth_url(state=state_token, redirect_uri=redirect_uri, user_config=user_config)
+        return {"auth_url": auth_url}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/youtube/callback")
+async def youtube_callback(code: str = Query(...), state: str = Query(...)):
+    user_id = _oauth_states.pop(state, None)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
+    user_config = config.load_user_config(user_id)
+    redirect_uri = os.getenv("YOUTUBE_REDIRECT_URI", "http://localhost:8000/api/youtube/callback")
+    tokens = await exchange_code_for_tokens(code=code, redirect_uri=redirect_uri, user_config=user_config)
+    user_config["youtube_oauth"] = tokens
+    config.save_user_config(user_id, user_config)
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    return RedirectResponse(url=f"{frontend_url}?youtube=connected")
+
+@app.post("/api/youtube/disconnect")
+async def youtube_disconnect(user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    user_config["youtube_oauth"] = {}
+    config.save_user_config(user_id, user_config)
+    return {"status": "disconnected"}
+
+@app.post("/api/jobs/{job_id}/publish")
+async def publish_job_from_queue(job_id: str, user: dict = Depends(get_current_user)):
+    """One-click publish a completed Review Queue video_job to YouTube via Data API v3."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    if not supabase:
+        raise HTTPException(status_code=400, detail="Supabase is required for Review Queue publishing.")
+    user_config = config.load_user_config(user_id)
+    if not is_youtube_oauth_connected(user_config):
+        raise HTTPException(status_code=400, detail="Connect YouTube OAuth in Settings first.")
+
+    res = supabase.table("video_jobs").select("*").eq("id", job_id).eq("user_id", user_id).single().execute()
+    job = res.data
+    if not job or not job.get("video_url"):
+        raise HTTPException(status_code=404, detail="Job or rendered video not found.")
+
+    import tempfile, requests as req_lib
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_mp4 = Path(tmp) / "short.mp4"
+        dl = await asyncio.to_thread(lambda: req_lib.get(job["video_url"], timeout=120))
+        dl.raise_for_status()
+        tmp_mp4.write_bytes(dl.content)
+        yt_res = await upload_video_via_api(tmp_mp4, job.get("metadata") or {"title": job["topic"]}, user_config=user_config)
+
+    meta = dict(job.get("metadata") or {})
+    meta["youtube_video_id"] = yt_res.get("video_id", "")
+    meta["youtube_url"] = yt_res.get("url", "")
+    supabase.table("video_jobs").update({"metadata": meta}).eq("id", job_id).execute()
+    return {"status": "published", **yt_res}
+
+@app.get("/api/analytics/sync")
+async def sync_analytics(user: dict = Depends(get_current_user)):
+    """Pull live views, likes, and comments for all uploaded YouTube Shorts."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    if not supabase:
+        return {"synced": 0, "analytics": {}}
+    user_config = config.load_user_config(user_id)
+    res = supabase.table("video_jobs").select("id, metadata").eq("user_id", user_id).order("created_at", desc=True).limit(30).execute()
+    jobs = res.data or []
+    vid_to_job = {
+        j["metadata"]["youtube_video_id"]: j["id"]
+        for j in jobs
+        if isinstance(j.get("metadata"), dict) and j["metadata"].get("youtube_video_id")
+    }
+    if not vid_to_job:
+        return {"synced": 0, "analytics": {}}
+
+    stats_map = await fetch_video_analytics(list(vid_to_job.keys()), user_config=user_config)
+    for vid_id, stats in stats_map.items():
+        jid = vid_to_job.get(vid_id)
+        if jid:
+            try:
+                supabase.table("video_jobs").update({"analytics": stats}).eq("id", jid).execute()
+            except Exception:
+                pass
+    return {"synced": len(stats_map), "analytics": stats_map}
+
+@app.get("/api/comments/{video_id}")
+async def get_comments(video_id: str, user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    return await fetch_video_comments(video_id, user_config=user_config)
+
+class CommentReplyRequest(BaseModel):
+    parent_id: str
+    text: str
+
+@app.post("/api/comments/reply")
+async def post_comment_reply(req: CommentReplyRequest, user: dict = Depends(get_current_user)):
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    return await reply_to_comment(req.parent_id, req.text, user_config=user_config)
 
 @app.post("/api/pipeline/reset")
 async def reset_pipeline(user: dict = Depends(get_current_user)):
@@ -286,20 +500,28 @@ async def get_status(user: dict = Depends(get_current_user)):
     return {
         "running": state["running"],
         "progress": state["progress"],
-        "logs": state["logs"][-25:],
-        "video_url": state["current_video_url"]
+        "logs": state["logs"][-40:],
+        "video_url": state["current_video_url"],
+        "packaging": state.get("packaging"),
     }
 
 @app.websocket("/ws/logs")
-async def websocket_endpoint(websocket: WebSocket, token: str = Header(...)):
-    # Simple token check for WS (in prod, use a proper auth flow)
+async def websocket_endpoint(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+):
+    raw_token = token or (authorization.split(" ")[1] if authorization and authorization.startswith("Bearer ") else None)
     if not supabase:
         user_id = "local-dev-user"
     else:
         try:
-            user_resp = supabase.auth.get_user(token)
+            if not raw_token:
+                await websocket.close(code=1008)
+                return
+            user_resp = supabase.auth.get_user(raw_token)
             user_id = user_resp.user.id
-        except:
+        except Exception:
             await websocket.close(code=1008)
             return
 

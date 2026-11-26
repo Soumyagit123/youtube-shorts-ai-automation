@@ -6,10 +6,11 @@ Uses the official ElevenLabs SDK with multilingual v2 model
 for Hindi support.
 """
 
+import asyncio
 import logging
 
 from backends.base import TTSBackend
-from core.config_manager import config
+from core.utils import get_user_conf
 
 logger = logging.getLogger("ghost.tts.elevenlabs")
 
@@ -29,7 +30,13 @@ class ElevenLabsTTS(TTSBackend):
     def is_local(self) -> bool:
         return False
 
-    async def synthesize(self, text: str, language: str, output_path: str) -> str:
+    async def synthesize(
+        self,
+        text: str,
+        language: str,
+        output_path: str,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Synthesize text using ElevenLabs API.
 
@@ -37,8 +44,8 @@ class ElevenLabsTTS(TTSBackend):
         """
         from elevenlabs import ElevenLabs as ElevenLabsClient
 
-        api_key = config.get("api_keys.elevenlabs", "")
-        voice_id = config.get("tts.elevenlabs_voice_id", "")
+        api_key = get_user_conf("api_keys.elevenlabs", user_config, "")
+        voice_id = get_user_conf("tts.elevenlabs_voice_id", user_config, "")
 
         if not api_key:
             raise RuntimeError("ElevenLabs API key not configured")
@@ -48,18 +55,18 @@ class ElevenLabsTTS(TTSBackend):
         logger.info(f"ElevenLabs TTS: voice_id={voice_id}, text={len(text)} chars")
 
         try:
-            client = ElevenLabsClient(api_key=api_key)
-            audio_generator = client.text_to_speech.convert(
-                voice_id=voice_id,
-                text=text,
-                model_id="eleven_multilingual_v2",
-            )
+            def _synth():
+                client = ElevenLabsClient(api_key=api_key)
+                audio_generator = client.text_to_speech.convert(
+                    voice_id=voice_id,
+                    text=text,
+                    model_id="eleven_multilingual_v2",
+                )
+                with open(output_path, "wb") as f:
+                    for chunk in audio_generator:
+                        f.write(chunk)
 
-            # Write audio bytes to file
-            with open(output_path, "wb") as f:
-                for chunk in audio_generator:
-                    f.write(chunk)
-
+            await asyncio.to_thread(_synth)
             logger.info(f"ElevenLabs TTS: saved → {output_path}")
             return output_path
 
@@ -69,11 +76,11 @@ class ElevenLabsTTS(TTSBackend):
 
     def validate_config(self, config_data: dict) -> tuple[bool, str]:
         """Check API key and voice ID are configured."""
-        api_key = config.get("api_keys.elevenlabs", "")
+        api_key = get_user_conf("api_keys.elevenlabs", config_data, "")
         if not api_key:
             return (False, "ElevenLabs API key is required. Get one at elevenlabs.io")
 
-        voice_id = config.get("tts.elevenlabs_voice_id", "")
+        voice_id = get_user_conf("tts.elevenlabs_voice_id", config_data, "")
         if not voice_id:
             return (False, "ElevenLabs voice ID is required. Find it in your ElevenLabs dashboard.")
 

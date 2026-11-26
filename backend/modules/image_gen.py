@@ -38,6 +38,7 @@ def _get_backend_map() -> dict[str, type]:
     from backends.image.fal_ai import FalAIBackend
     from backends.image.stable_horde import StableHordeBackend
     from backends.image.replicate import ReplicateBackend
+    from backends.image.cloudflare_ai import CloudflareAIBackend
 
     BACKEND_MAP = {
         "comfyui": ComfyUIBackend,
@@ -46,6 +47,7 @@ def _get_backend_map() -> dict[str, type]:
         "fal_ai": FalAIBackend,
         "stable_horde": StableHordeBackend,
         "replicate": ReplicateBackend,
+        "cloudflare_ai": CloudflareAIBackend,
     }
     return BACKEND_MAP
 
@@ -116,7 +118,7 @@ async def run_image_generation(
     for idx, prompt in enumerate(prompts, start=1):
         out_path = str(output_dir / f"scene_{idx:02d}.png")
         log.info(f"Generating image {idx}/{len(prompts)} …")
-        await backend.generate(prompt, out_path, width, height)
+        await backend.generate(prompt, out_path, width, height, user_config=user_config)
         saved_paths.append(out_path)
 
     log.info(f"All {len(saved_paths)} image(s) saved to {output_dir}")

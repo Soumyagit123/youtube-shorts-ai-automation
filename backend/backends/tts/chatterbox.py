@@ -16,6 +16,7 @@ import io
 import logging
 import re
 import shutil
+import subprocess
 import time
 import asyncio
 from pathlib import Path
@@ -25,6 +26,7 @@ from pydub import AudioSegment
 
 from backends.base import TTSBackend
 from core.config_manager import config
+from core.utils import get_user_conf
 
 logger = logging.getLogger("ghost.tts.chatterbox")
 
@@ -58,22 +60,22 @@ class ChatterboxTTS(TTSBackend):
 
     # ── Server management ─────────────────────────────────────────────────
 
-    def _get_server_url(self) -> str:
-        return config.get("tts.chatterbox_url", "http://127.0.0.1:8004")
+    def _get_server_url(self, user_config: dict | None = None) -> str:
+        return get_user_conf("tts.chatterbox_url", user_config, "http://127.0.0.1:8004")
 
     def _get_base_dir(self) -> Path:
         """Project root directory."""
         return Path(config.path).parent
 
-    def _get_chatterbox_dir(self) -> Path:
-        configured_path = config.get("tts.chatterbox_path", "").strip()
+    def _get_chatterbox_dir(self, user_config: dict | None = None) -> Path:
+        configured_path = get_user_conf("tts.chatterbox_path", user_config, "").strip()
         if configured_path:
             return Path(configured_path)
             
         return self._get_base_dir() / "Chatterbox-TTS-Server-windows-easyInstallation"
 
-    def _get_ref_dir(self) -> Path:
-        return self._get_chatterbox_dir() / "reference_audio"
+    def _get_ref_dir(self, user_config: dict | None = None) -> Path:
+        return self._get_chatterbox_dir(user_config) / "reference_audio"
 
     def _check_server(self) -> bool:
         """Return True if Chatterbox server is responding."""
@@ -250,7 +252,13 @@ class ChatterboxTTS(TTSBackend):
 
     # ── Main synthesis ────────────────────────────────────────────────────
 
-    async def synthesize(self, text: str, language: str, output_path: str) -> str:
+    async def synthesize(
+        self,
+        text: str,
+        language: str,
+        output_path: str,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Synthesize text via Chatterbox TTS with chunked processing.
 
@@ -260,7 +268,7 @@ class ChatterboxTTS(TTSBackend):
         if not await self.ensure_running(language):
             raise RuntimeError("Chatterbox TTS server could not be started.")
 
-        ref_audio = config.get("tts.chatterbox_reference_audio", "my_voice_reference.wav")
+        ref_audio = get_user_conf("tts.chatterbox_reference_audio", user_config, "my_voice_reference.wav")
         ref_filename = Path(ref_audio).name
         base_dir = self._get_base_dir()
 
@@ -268,7 +276,7 @@ class ChatterboxTTS(TTSBackend):
         src = Path(ref_audio)
         if not src.is_absolute():
             src = base_dir / src
-        ref_dir = self._get_ref_dir()
+        ref_dir = self._get_ref_dir(user_config)
         dst = ref_dir / ref_filename
         if src.exists() and ref_dir.exists() and not dst.exists():
             def _copy():
@@ -300,11 +308,11 @@ class ChatterboxTTS(TTSBackend):
 
     def validate_config(self, config_data: dict) -> tuple[bool, str]:
         """Check Chatterbox server directory and reference audio."""
-        cb_dir = self._get_chatterbox_dir()
+        cb_dir = self._get_chatterbox_dir(config_data)
         if not cb_dir.exists():
             return (False, f"Chatterbox server folder not found at: {cb_dir}")
 
-        ref_audio = config.get("tts.chatterbox_reference_audio", "my_voice_reference.wav")
+        ref_audio = get_user_conf("tts.chatterbox_reference_audio", config_data, "my_voice_reference.wav")
         ref_path = Path(ref_audio)
         if not ref_path.is_absolute():
             ref_path = self._get_base_dir() / ref_path

@@ -37,7 +37,13 @@ class TTSBackend(ABC):
         ...
 
     @abstractmethod
-    async def synthesize(self, text: str, language: str, output_path: str) -> str:
+    async def synthesize(
+        self,
+        text: str,
+        language: str,
+        output_path: str,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Synthesize text to speech and save to output_path.
 
@@ -101,7 +107,14 @@ class ImageBackend(ABC):
         ...
 
     @abstractmethod
-    async def generate(self, prompt: str, output_path: str, width: int, height: int) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        output_path: str,
+        width: int,
+        height: int,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Generate an image from a text prompt and save to output_path.
 

@@ -77,57 +77,76 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
             # ── 1. Navigate to YouTube Studio ──────────────────────────────
             log.debug("Navigating to YouTube Studio …")
             await page.goto(UPLOAD_URL, timeout=TIMEOUT, wait_until="domcontentloaded")
-            await page.wait_for_timeout(3000)
+            await page.wait_for_timeout(4000)
 
-            # ── 2. Click CREATE → Upload videos ───────────────────────────
-            log.debug("Opening upload dialog …")
-            # Try multiple selectors for CREATE button
-            for sel in [
-                'button[aria-label="Create"]',
-                '#create-icon',
-                'ytcp-button#create-icon',
-                'button:has-text("Create")',
-            ]:
-                try:
-                    await page.click(sel, timeout=8000)
-                    break
-                except Exception:
-                    continue
+            # ── 2. Open upload dialog directly via Studio URL (most reliable) ─
+            current_url = page.url.split("?")[0].rstrip("/")
+            if "/channel/" in current_url:
+                channel_base = current_url.split("/channel/")[0] + "/channel/" + current_url.split("/channel/")[1].split("/")[0]
+                direct_upload_url = f"{channel_base}/videos/upload?d=ud"
+                log.debug(f"Opening upload dialog directly: {direct_upload_url}")
+                await page.goto(direct_upload_url, timeout=TIMEOUT, wait_until="domcontentloaded")
+                await page.wait_for_timeout(3000)
 
-            # Try multiple selectors for Upload option
-            for sel in [
-                'tp-yt-paper-item:has-text("Upload videos")',
-                'yt-formatted-string:has-text("Upload videos")',
-                '#text-item-0:has-text("Upload")',
-                'ytcp-ve:has-text("Upload")',
-            ]:
-                try:
-                    await page.click(sel, timeout=8000)
-                    break
-                except Exception:
-                    continue
+            # Fallback: click Create -> Upload videos if file input isn't present yet
+            file_input = page.locator('input[type="file"]').first
+            if await file_input.count() == 0:
+                log.debug("Direct upload dialog not open — clicking Create → Upload videos …")
+                for sel in [
+                    'ytcp-button#create-icon',
+                    '#create-icon',
+                    'button:has-text("Create")',
+                    'button[aria-label="Create"]',
+                ]:
+                    try:
+                        el = page.locator(sel).first
+                        if await el.is_visible(timeout=4000):
+                            await el.click()
+                            break
+                    except Exception:
+                        continue
+                await page.wait_for_timeout(1200)
+                for sel in [
+                    'tp-yt-paper-item#text-item-0',
+                    'tp-yt-paper-item:has-text("Upload videos")',
+                    'yt-formatted-string:has-text("Upload videos")',
+                    'text="Upload videos"',
+                ]:
+                    try:
+                        el = page.locator(sel).first
+                        if await el.is_visible(timeout=4000):
+                            await el.click()
+                            break
+                    except Exception:
+                        continue
+                await page.wait_for_timeout(2500)
 
-            await page.wait_for_timeout(2000)
+            # ── 3. Attach the MP4 directly to input[type="file"] ───────────
+            log.debug(f"Attaching file: {video_path}")
+            attached = False
+            try:
+                await page.wait_for_selector('input[type="file"]', state="attached", timeout=15000)
+                await page.locator('input[type="file"]').first.set_input_files(str(video_path.resolve()))
+                attached = True
+                log.debug("Attached MP4 directly to input[type='file'] ✓")
+            except Exception as fe:
+                log.warning(f"Direct input[type='file'] attach failed ({fe}) — trying SELECT FILES button…")
 
-            # ── 3. Select the video file ───────────────────────────────────
-            log.debug(f"Selecting file: {video_path}")
-            for sel in [
-                'button:has-text("SELECT FILES")',
-                'button:has-text("Select files")',
-                'input[type="file"]',
-                '#select-files-button',
-            ]:
-                try:
-                    if sel == 'input[type="file"]':
-                        await page.locator(sel).set_input_files(str(video_path.resolve()))
-                    else:
+            if not attached:
+                for sel in [
+                    '#select-files-button',
+                    'button:has-text("SELECT FILES")',
+                    'button:has-text("Select files")',
+                ]:
+                    try:
                         async with page.expect_file_chooser(timeout=10000) as fc_info:
-                            await page.click(sel, timeout=8000)
+                            await page.locator(sel).first.click(timeout=8000)
                         file_chooser = await fc_info.value
                         await file_chooser.set_files(str(video_path.resolve()))
-                    break
-                except Exception:
-                    continue
+                        attached = True
+                        break
+                    except Exception:
+                        continue
 
             # Wait for upload dialog and metadata form
             log.debug("Waiting for upload form …")
@@ -196,6 +215,20 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
 
             await page.wait_for_timeout(500)
 
+            # ── 6b. Add Tags BEFORE clicking NEXT (Details tab -> Show more) ─
+            if tags_str:
+                try:
+                    show_more = page.locator('ytcp-button#toggle-button:has-text("Show more"), ytcp-button#toggle-button:has-text("More options")').first
+                    if await show_more.is_visible(timeout=3000):
+                        await show_more.click()
+                        await page.wait_for_timeout(800)
+                    tag_input = page.locator('ytcp-form-input-container[label="Tags"] input, input[aria-label="Tags"]').first
+                    if await tag_input.is_visible(timeout=4000):
+                        await tag_input.fill(tags_str)
+                        log.info(f"Tags added: {tags_str[:60]}…")
+                except Exception:
+                    log.warning("Tags field not found on Details tab — skipping.")
+
             # ── 7. Click NEXT ×3 to reach Visibility ───────────────────────
             for step in range(3):
                 log.debug(f"Clicking NEXT ({step + 1}/3) …")
@@ -211,13 +244,21 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
                         continue
                 await page.wait_for_timeout(1500)
 
-            # ── 8. Set Visibility → Public ────────────────────────────────
-            log.debug("Setting visibility → Public …")
+            # ── 8. Set Visibility from user_config (public / unlisted / private) ─
+            upload_mode = str(get_user_conf("pipeline.upload_mode", user_config, "unlisted")).lower()
+            vis_map = {
+                "public": ("PUBLIC", "Public"),
+                "unlisted": ("UNLISTED", "Unlisted"),
+                "private": ("PRIVATE", "Private"),
+                "draft": ("PRIVATE", "Private"),
+            }
+            vis_attr, vis_label = vis_map.get(upload_mode, ("UNLISTED", "Unlisted"))
+            log.debug(f"Setting visibility → {vis_label} (mode={upload_mode}) …")
             for vis_sel in [
-                'tp-yt-paper-radio-button[name="PUBLIC"]',
-                'ytcp-radio-button[name="PUBLIC"]',
-                'div[aria-label="Public"]',
-                ':has-text("Public")',
+                f'tp-yt-paper-radio-button[name="{vis_attr}"]',
+                f'ytcp-radio-button[name="{vis_attr}"]',
+                f'div[aria-label="{vis_label}"]',
+                f':has-text("{vis_label}")',
             ]:
                 try:
                     await page.locator(vis_sel).first.click(timeout=10000)
@@ -250,23 +291,9 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
                     ':has-text("Upload complete")',
                     timeout=120_000,
                 )
-                log.info("✅ Video successfully uploaded to YouTube Studio (Public)!")
+                log.info(f"✅ Video successfully uploaded to YouTube Studio ({vis_label})!")
             except PWTimeoutError:
                 log.warning("Confirmation dialog not detected — upload may still have succeeded. Check YouTube Studio.")
-
-
-
-            # ── 10. Add Tags (via URL hack — Studio hides tag field by default) ─
-            # Note: YouTube Studio sometimes hides the tag field. We add tags
-            # by clicking "More options" if available.
-            # This is best-effort; tags can also be added post-upload via YT API.
-            try:
-                await page.click('ytcp-button#toggle-button:has-text("More options")', timeout=5000)
-                tag_input = page.locator('ytcp-form-input-container[label="Tags"] input')
-                await tag_input.fill(tags_str, timeout=5000)
-                log.info(f"Tags added: {tags_str[:60]}…")
-            except PWTimeoutError:
-                log.warning("Tags field not found — skipping (add manually or via YT API).")
 
         finally:
             await page.wait_for_timeout(3000)

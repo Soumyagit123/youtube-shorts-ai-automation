@@ -10,10 +10,12 @@ Imagen models use generate_images API.
 Reuses the same GEMINI_API_KEY — zero extra setup.
 """
 
+import asyncio
 import logging
+import os
 
 from backends.base import ImageBackend
-from core.config_manager import config
+from core.utils import get_user_conf
 
 logger = logging.getLogger("ghost.image.gemini")
 
@@ -44,30 +46,32 @@ class GeminiImagenBackend(ImageBackend):
     def is_local(self) -> bool:
         return False
 
-    def _get_model(self) -> str:
+    def _get_model(self, user_config: dict | None = None) -> str:
         """Get the configured model name, resolving aliases."""
-        model_key = config.get("image.gemini_image_model", "nano_banana")
-        # If it's an alias, resolve it
+        model_key = get_user_conf("image.gemini_image_model", user_config, "nano_banana")
         if model_key in GEMINI_IMAGE_MODELS:
             return GEMINI_IMAGE_MODELS[model_key]
-        # Otherwise treat as a raw model name
         return model_key
 
-    async def generate(self, prompt: str, output_path: str, width: int, height: int) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        output_path: str,
+        width: int,
+        height: int,
+        user_config: dict | None = None,
+    ) -> str:
         """
         Generate an image using Gemini API.
-
-        Uses generate_content with IMAGE modality for Nano Banana / Gemini models.
-        Falls back to generate_images for Imagen models.
         """
         from google import genai
         from google.genai import types
 
-        api_key = config.get("api_keys.gemini", "")
+        api_key = get_user_conf("api_keys.gemini", user_config, "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError("Gemini API key not configured")
 
-        model = self._get_model()
+        model = self._get_model(user_config)
         logger.info(f"Gemini Image: model={model}")
         logger.debug(f"  Prompt: {prompt[:80]}…")
 
@@ -90,20 +94,22 @@ class GeminiImagenBackend(ImageBackend):
 
     async def _generate_native(self, client, types, model: str, prompt: str, output_path: str) -> str:
         """Generate using Gemini native image generation (Nano Banana models)."""
-        response = client.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE", "TEXT"],
-            ),
-        )
+        def _call():
+            return client.models.generate_content(
+                model=model,
+                contents=f"{prompt}. Vertical 9:16 portrait composition.",
+                config=types.GenerateContentConfig(
+                    response_modalities=["IMAGE", "TEXT"],
+                ),
+            )
 
-        # Extract image from response parts
+        response = await asyncio.to_thread(_call)
+
         if not response.candidates or not response.candidates[0].content.parts:
             raise RuntimeError("Gemini returned no image in response")
 
         for part in response.candidates[0].content.parts:
-            if hasattr(part, 'inline_data') and part.inline_data:
+            if hasattr(part, "inline_data") and part.inline_data:
                 image_bytes = part.inline_data.data
                 with open(output_path, "wb") as f:
                     f.write(image_bytes)
@@ -115,7 +121,6 @@ class GeminiImagenBackend(ImageBackend):
     async def _generate_imagen(self, client, types, model: str, prompt: str,
                                 output_path: str, width: int, height: int) -> str:
         """Generate using Imagen models (generate_images API)."""
-        # Determine aspect ratio
         if width < height:
             aspect_ratio = "9:16"
         elif width > height:
@@ -123,14 +128,17 @@ class GeminiImagenBackend(ImageBackend):
         else:
             aspect_ratio = "1:1"
 
-        response = client.models.generate_images(
-            model=model,
-            prompt=prompt,
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                aspect_ratio=aspect_ratio,
-            ),
-        )
+        def _call():
+            return client.models.generate_images(
+                model=model,
+                prompt=prompt,
+                config=types.GenerateImagesConfig(
+                    number_of_images=1,
+                    aspect_ratio=aspect_ratio,
+                ),
+            )
+
+        response = await asyncio.to_thread(_call)
 
         if not response.generated_images:
             raise RuntimeError("Imagen returned no images")
@@ -144,7 +152,7 @@ class GeminiImagenBackend(ImageBackend):
 
     def validate_config(self, config_data: dict) -> tuple[bool, str]:
         """Check that Gemini API key is configured."""
-        api_key = config.get("api_keys.gemini", "")
+        api_key = get_user_conf("api_keys.gemini", config_data, "")
         if not api_key:
             return (False, "Gemini API key required. Get one at aistudio.google.com")
         return (True, "")

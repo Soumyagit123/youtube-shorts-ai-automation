@@ -21,9 +21,14 @@ DEFAULT_CONFIG: dict = {
         "fal_ai": "",
         "replicate": "",
         "stable_horde": "",
+        "cloudflare_account_id": "",
+        "cloudflare_api_token": "",
+        "youtube_data": "",
+        "youtube_client_id": "",
+        "youtube_client_secret": "",
     },
     "tts": {
-        "backend": "chatterbox",
+        "backend": "edge_tts",
         "chatterbox_url": "http://127.0.0.1:8004",
         "chatterbox_path": "",
         "chatterbox_reference_audio": "my_voice_reference.wav",
@@ -33,7 +38,7 @@ DEFAULT_CONFIG: dict = {
         "kokoro_model_path": "",
     },
     "image": {
-        "backend": "comfyui",
+        "backend": "pollinations",
         "comfyui_url": "http://127.0.0.1:8188",
         "gemini_image_model": "nano_banana",
         "pollinations_model": "dreamshaper",
@@ -50,7 +55,22 @@ DEFAULT_CONFIG: dict = {
         "gemini_model": "gemini-2.5-flash",
         "chrome_profiles": [],
         "active_profile_index": 0,
+        "trim_silence": True,
+        "bgm_enabled": False,
+        "bgm_path": "",
+        "auto_publish": True,
     },
+    "channel_voice": {
+        "channel_name": "",
+        "niche_keywords": ["AI tools", "tech automation", "AI agents"],
+        "audience": "India, 18-30, Tech & Creators",
+        "language_style": "Hinglish",
+        "tone": "High-energy, punchy, curiosity-driven",
+        "hook_style": "Shocking stat or personal test (I tried X so you don't have to)",
+        "cta": "Follow karo aur notification on karo",
+        "forbidden_words": ["clickbait", "guaranteed money"],
+    },
+    "youtube_oauth": {},
 }
 
 
@@ -112,11 +132,16 @@ class ConfigManager:
         try:
             response = self._supabase.table("user_settings").select("*").eq("user_id", user_id).single().execute()
             if response.data:
+                pipeline_data = response.data.get("pipeline_settings", {}) or {}
+                channel_voice_data = response.data.get("channel_voice") or pipeline_data.get("channel_voice", {}) or {}
+                youtube_oauth_data = response.data.get("youtube_oauth") or pipeline_data.get("youtube_oauth", {}) or {}
                 user_data = {
-                    "api_keys": response.data.get("api_keys", {}),
-                    "tts": response.data.get("tts_settings", {}),
-                    "image": response.data.get("image_settings", {}),
-                    "pipeline": response.data.get("pipeline_settings", {}),
+                    "api_keys": response.data.get("api_keys", {}) or {},
+                    "tts": response.data.get("tts_settings", {}) or {},
+                    "image": response.data.get("image_settings", {}) or {},
+                    "pipeline": pipeline_data,
+                    "channel_voice": channel_voice_data,
+                    "youtube_oauth": youtube_oauth_data,
                 }
                 # Merge user overrides onto the clean defaults
                 self.deep_update(merged, user_data)
@@ -131,21 +156,37 @@ class ConfigManager:
         """Persist user overrides to Supabase."""
         if not self._supabase:
             return False
-            
+
+        pipeline_payload = dict(updates.get("pipeline", {}) or {})
+        channel_voice_payload = updates.get("channel_voice", {}) or {}
+        youtube_oauth_payload = updates.get("youtube_oauth", {}) or {}
+        if channel_voice_payload:
+            pipeline_payload["channel_voice"] = channel_voice_payload
+        if youtube_oauth_payload:
+            pipeline_payload["youtube_oauth"] = youtube_oauth_payload
+
         db_data = {
             "user_id": user_id,
             "api_keys": updates.get("api_keys", {}),
             "tts_settings": updates.get("tts", {}),
             "image_settings": updates.get("image", {}),
-            "pipeline_settings": updates.get("pipeline", {}),
+            "pipeline_settings": pipeline_payload,
+            "channel_voice": channel_voice_payload,
+            "youtube_oauth": youtube_oauth_payload,
             "updated_at": "now()"
         }
         try:
             self._supabase.table("user_settings").upsert(db_data, on_conflict="user_id").execute()
             return True
-        except Exception as e:
-            print(f"Error saving user config: {e}")
-            return False
+        except Exception:
+            try:
+                db_data.pop("channel_voice", None)
+                db_data.pop("youtube_oauth", None)
+                self._supabase.table("user_settings").upsert(db_data, on_conflict="user_id").execute()
+                return True
+            except Exception as e2:
+                print(f"Error saving user config: {e2}")
+                return False
 
     def save(self) -> None:
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +214,9 @@ class ConfigManager:
 
     @property
     def data(self) -> dict: return self._data
+
+    @property
+    def path(self) -> Path: return self._config_path
 
     @property
     def supabase(self) -> Client | None: return self._supabase

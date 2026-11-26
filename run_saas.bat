@@ -17,8 +17,8 @@ start "Ghost Frontend" cmd /k "cd frontend && npm run dev"
 
 echo.
 echo ✅ Launcher scripts triggered.
-echo 🌐 Frontend: http://localhost:3001 (or 3000)
-echo ⚙️ Backend API: http://localhost:8002
+echo 🌐 Frontend: http://localhost:3000
+echo ⚙️ Backend API: http://localhost:8000
 echo.
 echo 👻 The Aurora Portal is coming online...
 pause
