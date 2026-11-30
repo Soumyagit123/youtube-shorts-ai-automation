@@ -23,14 +23,11 @@ First-time setup:
   # OTP, and close — the session is saved to YT_PROFILE_DIR permanently.
 """
 
-import asyncio
-import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright, TimeoutError as PWTimeoutError
 
 from config import get_logger
-from core.config_manager import config
 from core.utils import get_user_conf
 
 log = get_logger("uploader")
@@ -41,13 +38,16 @@ SLOW_MO     = 80          # ms between actions (more reliable than instant click
 TIMEOUT     = 90_000      # 90 s for most waits
 
 
-async def _upload(video_path: Path, metadata: dict, user_config: dict | None = None) -> None:
+async def _upload(video_path: Path, metadata: dict, user_config: dict | None = None, visibility: str | None = None) -> None:
     """Core async Playwright upload coroutine."""
 
     title       = metadata.get("title", "My YouTube Short")[:70]   # YT limit
     description = metadata.get("description", "")
     tags        = metadata.get("tags", [])
     tags_str    = ", ".join(tags)
+    vis_mode    = str(visibility or get_user_conf("pipeline.upload_mode", user_config, "unlisted")).strip().lower()
+    if vis_mode not in ("private", "unlisted", "public"):
+        vis_mode = "unlisted"
 
     profiles = get_user_conf("pipeline.chrome_profiles", user_config, [])
     active_idx = get_user_conf("pipeline.active_profile_index", user_config, 0)
@@ -244,8 +244,8 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
                         continue
                 await page.wait_for_timeout(1500)
 
-            # ── 8. Set Visibility from user_config (public / unlisted / private) ─
-            upload_mode = str(get_user_conf("pipeline.upload_mode", user_config, "unlisted")).lower()
+            # ── 8. Set Visibility from override or user_config (public / unlisted / private) ─
+            upload_mode = vis_mode
             vis_map = {
                 "public": ("PUBLIC", "Public"),
                 "unlisted": ("UNLISTED", "Unlisted"),
@@ -300,21 +300,17 @@ async def _upload(video_path: Path, metadata: dict, user_config: dict | None = N
             await browser.close()
 
 
-async def upload_to_youtube(video_path: Path, metadata: dict, user_config: dict | None = None) -> None:
+async def upload_to_youtube(
+    video_path: Path,
+    metadata: dict,
+    user_config: dict | None = None,
+    visibility: str | None = None,
+) -> None:
     """
     Public asynchronous entry point.
-
-    Parameters
-    ----------
-    video_path : Path
-        Path to the final rendered MP4.
-    metadata   : dict
-        {'title': str, 'description': str, 'tags': list[str]}
-    user_config : dict, optional
-        User settings.
     """
     if not Path(video_path).exists():
         raise FileNotFoundError(f"Video not found: {video_path}")
 
-    log.info(f"Starting YouTube upload for: {metadata.get('title')!r}")
-    await _upload(Path(video_path), metadata, user_config=user_config)
+    log.info(f"Starting YouTube upload for: {metadata.get('title')!r} (visibility={visibility or 'default'})")
+    await _upload(Path(video_path), metadata, user_config=user_config, visibility=visibility)

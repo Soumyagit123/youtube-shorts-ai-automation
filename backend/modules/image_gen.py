@@ -15,7 +15,7 @@ Usage:
 import asyncio
 from pathlib import Path
 
-from config import get_logger
+from config import get_logger, resolve_aspect_ratio
 from core.config_manager import config
 from core.utils import get_user_conf
 
@@ -98,8 +98,10 @@ async def run_image_generation(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     backend = _get_backend(user_config)
-    width = get_user_conf("image.width", user_config, 1080)
-    height = get_user_conf("image.height", user_config, 1920)
+    aspect_ratio = get_user_conf("pipeline.aspect_ratio", user_config, "9:16")
+    ar = resolve_aspect_ratio(aspect_ratio)
+    width = ar["width"]
+    height = ar["height"]
 
     # Validate backend config
     cfg_data = user_config if user_config else config.data

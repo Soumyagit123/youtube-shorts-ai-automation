@@ -12,6 +12,8 @@ Usage:
 """
 
 import asyncio
+import json
+import os
 from pathlib import Path
 
 from config import get_logger
@@ -19,6 +21,80 @@ from core.config_manager import config
 from core.utils import get_user_conf
 
 log = get_logger("voicer")
+
+_WHISPER_MODEL = None
+
+
+async def extract_word_timings_whisper(
+    audio_path: Path,
+    language: str | None = None,
+) -> list[dict] | None:
+    """
+    100% Free CPU-only word-level timestamp extraction via faster-whisper (int8).
+    Saves `<audio>.words.json` so video_builder.py can render word-synced karaoke captions
+    for ANY TTS backend (and also used by Phase 4 reference video analysis).
+    """
+    timings_path = audio_path.with_suffix(".words.json")
+    if timings_path.exists():
+        try:
+            with open(timings_path, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+            if existing:
+                return existing
+        except Exception:
+            pass
+
+    def _run_whisper() -> list[dict] | None:
+        global _WHISPER_MODEL
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            log.debug("faster-whisper not installed — skipping CPU word alignment")
+            return None
+
+        download_root = os.getenv("WHISPER_CACHE_DIR", "D:/whisper_models")
+        Path(download_root).mkdir(parents=True, exist_ok=True)
+
+        if _WHISPER_MODEL is None:
+            log.info("Loading faster-whisper (tiny, CPU int8)...")
+            _WHISPER_MODEL = WhisperModel(
+                "tiny",
+                device="cpu",
+                compute_type="int8",
+                download_root=download_root,
+            )
+
+        lang_code = None
+        if language and language.lower() in ("en", "hi", "bn", "es", "fr", "de"):
+            lang_code = language.lower()
+
+        segments, _info = _WHISPER_MODEL.transcribe(
+            str(audio_path),
+            language=lang_code,
+            word_timestamps=True,
+            vad_filter=True,
+        )
+        words: list[dict] = []
+        for seg in segments:
+            for w in (seg.words or []):
+                tok = (w.word or "").strip()
+                if tok:
+                    words.append({
+                        "word": tok,
+                        "start": round(float(w.start), 3),
+                        "end": round(float(w.end), 3),
+                    })
+        if words:
+            with open(timings_path, "w", encoding="utf-8") as f:
+                json.dump(words, f, ensure_ascii=False)
+            log.info(f"CPU Whisper aligned {len(words)} words → {timings_path.name}")
+        return words or None
+
+    try:
+        return await asyncio.to_thread(_run_whisper)
+    except Exception as exc:
+        log.warning(f"CPU Whisper alignment skipped ({exc})")
+        return None
 
 # ── Backend registry ──────────────────────────────────────────────────────────
 # Lazy imports to avoid loading unused heavy SDKs
@@ -109,9 +185,14 @@ async def run_voiceover(
 
     # Await the async synthesize method with per-user config
     result = await backend.synthesize(text, language, str(output_path), user_config=user_config)
+    result_path = Path(result)
 
-    log.info(f"Voiceover saved → {result}")
-    return Path(result)
+    # Ensure word-level timings exist via free CPU faster-whisper if TTS didn't emit them
+    if not result_path.with_suffix(".words.json").exists():
+        await extract_word_timings_whisper(result_path, language=language)
+
+    log.info(f"Voiceover saved → {result_path}")
+    return result_path
 
 
 async def generate_voiceover(text: str, workspace_dir: Path, output_filename: str = "voiceover.mp3", user_config: dict | None = None) -> Path:
@@ -130,5 +211,5 @@ if __name__ == "__main__":
         "What if AI could replace every developer on the planet within three years? "
         "Here's what's actually happening inside the world's most secretive AI labs."
     )
-    path = run_voiceover(sample, language="en")
+    path = asyncio.run(run_voiceover(sample, language="en"))
     print(f"Output: {path}")

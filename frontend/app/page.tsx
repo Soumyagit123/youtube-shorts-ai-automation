@@ -30,12 +30,61 @@ interface PackagingData {
     variants?: PackagingVariant[];
 }
 
+interface StyleBlueprint {
+    style_name: string;
+    avg_cut_seconds: number;
+    recommended_scenes: number;
+    pacing: string;
+    wpm: number;
+    hook_pattern?: string;
+    visual_mood?: string;
+    color_grade?: string;
+    caption_style?: {
+        primary_color?: string;
+        position?: string;
+        words_per_chunk?: number;
+        uppercase?: boolean;
+    };
+    editing_notes?: string;
+    source?: string;
+}
+
+interface ReviewScene {
+    scene_id: number;
+    narration_segment?: string;
+    video_query: string;
+    image_prompt?: string;
+    visual_mood?: string;
+    media_path?: string;
+}
+
+interface ReviewManifest {
+    job_id: string;
+    topic: string;
+    niche: string;
+    aspect_ratio: string;
+    revision: number;
+    voiceover_text: string;
+    english_subtitle_text?: string;
+    preview_url: string;
+    local_preview_url?: string;
+    metadata: {
+        title?: string;
+        description?: string;
+        tags?: string[];
+    };
+    scenes: ReviewScene[];
+}
+
 interface PipelineStatus {
     running: boolean;
     progress: number;
     logs: string[];
     video_url: string | null;
     packaging?: PackagingData | null;
+    job_id?: string | null;
+    pending_review?: boolean;
+    review_manifest?: ReviewManifest | null;
 }
 
 interface ChromeProfile {
@@ -69,8 +118,15 @@ interface SettingsState {
         comfyui_url?: string;
         image_count: number;
     };
+    video?: {
+        visual_mode: string;
+        backend: string;
+        fallback: string;
+    };
     pipeline: {
         language: string;
+        niche?: string;
+        aspect_ratio?: string;
         upload_mode: string;
         output_folder?: string;
         gemini_model?: string;
@@ -132,6 +188,12 @@ const IMAGE_BACKENDS = [
     { id: "comfyui", label: "ComfyUI Local" },
 ];
 
+const VIDEO_BACKENDS = [
+    { id: "pexels", label: "Pexels HD Clips (Free)" },
+    { id: "pixabay", label: "Pixabay HD Clips (Free)" },
+    { id: "wikimedia", label: "Wikimedia (Zero-Key)" },
+];
+
 const PIPELINE_STAGES = [
     { id: 1, label: "Outlier", threshold: 10 },
     { id: 2, label: "Script", threshold: 28 },
@@ -141,14 +203,84 @@ const PIPELINE_STAGES = [
     { id: 6, label: "Publish", threshold: 96 },
 ];
 
-const QUICK_TOPICS = [
-    "3 Free AI Agents Replacing Paid Software",
-    "Why Developers Are Switching to Local AI",
-    "Hidden Gemini 2.5 Trick Nobody Knows",
+const NICHE_OPTIONS = [
+    "Any",
+    "Finance",
+    "Fitness",
+    "Psychology",
+    "History",
+    "Motivation",
+    "Travel",
+    "Cooking",
+    "Gaming",
+    "Tech",
+    "Custom",
+];
+
+const NICHE_QUICK_IDEAS: Record<string, string[]> = {
+    Any: [
+        "Why 90% of People Waste Their Morning Without Realizing It",
+        "The Hidden Psychology Trick Stores Use to Make You Spend More",
+        "3 Ancient Inventions Scientists Still Cannot Explain",
+    ],
+    Finance: [
+        "The 50/30/20 Money Rule Explained in 45 Seconds",
+        "3 Silent Expenses Keeping Middle-Class Earners Broke",
+        "How Compound Interest Turns Small Daily Savings Into Wealth",
+    ],
+    Fitness: [
+        "What Happens If You Walk 10,000 Steps Every Day for 30 Days",
+        "3 Gym Mistakes That Kill Your Muscle Growth",
+        "Why Sleeping 6 Hours Destroys Your Fat Loss Progress",
+    ],
+    Psychology: [
+        "3 Psychological Tricks to Instantly Command Respect in Any Room",
+        "The Spotlight Effect: Why Nobody Notices Your Mistakes",
+        "How to Tell Someone Is Lying in Under 5 Seconds",
+    ],
+    History: [
+        "The Shortest War in History Lasted Only 38 Minutes",
+        "How One Mistake Accidentally Started World War I",
+        "The Lost Roman Concrete Recipe Scientists Just Rediscovered",
+    ],
+    Motivation: [
+        "The 5-Second Rule That Kills Procrastination Instantly",
+        "Why Motivation Always Fails (And What Builds Real Discipline)",
+        "One Mindset Shift That Separates Top 1% Performers",
+    ],
+    Travel: [
+        "3 Secret Places on Earth That Don't Feel Real",
+        "Why Japan's Streets Are Spotless Without Trash Cans",
+        "The Airport Hack That Saves Hours Every Flight",
+    ],
+    Cooking: [
+        "The 1-Ingredient Trick Chefs Use for Crispy Potatoes",
+        "3 Cooking Mistakes Ruining Your Homemade Pasta",
+        "Why You Should Never Wash Mushrooms Before Cooking",
+    ],
+    Gaming: [
+        "5 Insane Hidden Details in GTA You Probably Missed",
+        "The Impossible Speedrun Trick That Broke Gaming History",
+        "3 Underrated Free Games Better Than AAA Titles",
+    ],
+    Tech: [
+        "3 Free AI Tools Replacing Expensive Paid Software",
+        "Why Developers Are Switching to Local AI on Laptops",
+        "The Hidden Smartphone Feature Almost Nobody Uses",
+    ],
+};
+
+const ASPECT_RATIO_OPTIONS = [
+    { id: "9:16", label: "9:16 Shorts", dims: "1080×1920", cssRatio: "9 / 16" },
+    { id: "16:9", label: "16:9 YouTube", dims: "1920×1080", cssRatio: "16 / 9" },
+    { id: "1:1", label: "1:1 Square", dims: "1080×1080", cssRatio: "1 / 1" },
+    { id: "4:5", label: "4:5 Feed", dims: "1080×1350", cssRatio: "4 / 5" },
 ];
 
 const CREDENTIAL_FIELDS = [
     { id: "gemini", label: "Gemini API Key", desc: "Required · Scripts, PAIR CHECK & TTS fallback" },
+    { id: "pexels", label: "Pexels API Key (Free)", desc: "Recommended · Real HD stock video clips (pexels.com/api)" },
+    { id: "pixabay", label: "Pixabay API Key (Free)", desc: "Optional · Secondary free stock video clips" },
     { id: "cloudflare_account_id", label: "Cloudflare Account ID", desc: "Free FLUX.1 Schnell image generation" },
     { id: "cloudflare_api_token", label: "Cloudflare Workers AI Token", desc: "Free FLUX.1 Schnell (~250 images/day)" },
     { id: "youtube_data", label: "YouTube Data API v3 Key", desc: "Optional · Outlier virality research" },
@@ -216,7 +348,21 @@ export default function BroadcastCreatorStudio() {
     const [syncingAnalytics, setSyncingAnalytics] = useState(false);
     const [ytStatus, setYtStatus] = useState<YouTubeOAuthStatus>({ connected: false, channel_id: "", channel_title: "" });
     const [topic, setTopic] = useState("");
+    const [selectedNiche, setSelectedNiche] = useState("Any");
+    const [customNiche, setCustomNiche] = useState("");
+    const [aspectRatio, setAspectRatio] = useState("9:16");
+    const [quickIdeas, setQuickIdeas] = useState<string[]>(NICHE_QUICK_IDEAS.Any);
+    const [loadingIdeas, setLoadingIdeas] = useState(false);
     const [autoTrending, setAutoTrending] = useState(false);
+    const [requireApproval, setRequireApproval] = useState(true);
+    const [publishVisibility, setPublishVisibility] = useState<"private" | "unlisted" | "public">("unlisted");
+    const [reviewTitle, setReviewTitle] = useState("");
+    const [reviewVoiceover, setReviewVoiceover] = useState("");
+    const [reviewScenes, setReviewScenes] = useState<(ReviewScene & { dirty?: boolean; visual_mode?: string })[]>([]);
+    const [reviewBusy, setReviewBusy] = useState(false);
+    const [referenceUrl, setReferenceUrl] = useState("");
+    const [styleBlueprint, setStyleBlueprint] = useState<StyleBlueprint | null>(null);
+    const [analyzingRef, setAnalyzingRef] = useState(false);
     const [runMode] = useState("full");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
@@ -228,6 +374,8 @@ export default function BroadcastCreatorStudio() {
     const [settings, setSettings] = useState<SettingsState>({
         api_keys: {
             gemini: "",
+            pexels: "",
+            pixabay: "",
             cloudflare_account_id: "",
             cloudflare_api_token: "",
             youtube_data: "",
@@ -241,14 +389,15 @@ export default function BroadcastCreatorStudio() {
         },
         tts: { backend: "edge_tts", chatterbox_path: "", chatterbox_reference_audio: "my_voice_reference.wav", edge_tts_voice: "hi-IN-MadhurNeural", elevenlabs_voice_id: "" },
         image: { backend: "cloudflare_ai", comfyui_url: "http://127.0.0.1:8188", image_count: 6 },
-        pipeline: { language: "hi", upload_mode: "unlisted", output_folder: "output", gemini_model: "gemini-2.5-flash", active_profile_index: 0, chrome_profiles: [], trim_silence: true, auto_publish: true },
+        video: { visual_mode: "real_video", backend: "pexels", fallback: "pixabay" },
+        pipeline: { language: "hi", niche: "Any", aspect_ratio: "9:16", upload_mode: "unlisted", output_folder: "output", gemini_model: "gemini-2.5-flash", active_profile_index: 0, chrome_profiles: [], trim_silence: true, auto_publish: true },
         channel_voice: {
             channel_name: "",
-            niche_keywords: ["AI tools", "tech automation", "AI agents"],
-            audience: "India, 18-30, Tech & Creators",
+            niche_keywords: [],
+            audience: "Curious global & Indian viewers, 18-35",
             language_style: "Hinglish",
             tone: "High-energy, punchy, curiosity-driven",
-            hook_style: "Shocking stat or personal test",
+            hook_style: "Shocking stat, mystery question, or personal experiment",
             cta: "Follow karo aur notification on karo",
             forbidden_words: ["clickbait"],
         },
@@ -277,6 +426,13 @@ export default function BroadcastCreatorStudio() {
         return fetch(url, { ...options, headers });
     }, [session?.access_token]);
 
+    const syncReviewFields = useCallback((m: ReviewManifest | null | undefined) => {
+        if (!m) return;
+        setReviewTitle(m.metadata?.title || m.topic || "");
+        setReviewVoiceover(m.voiceover_text || "");
+        setReviewScenes((m.scenes || []).map((s) => ({ ...s, dirty: false })));
+    }, []);
+
     useEffect(() => {
         if (!user) return;
         let intervalId: ReturnType<typeof setInterval> | undefined;
@@ -285,7 +441,13 @@ export default function BroadcastCreatorStudio() {
         const fetchStatus = async () => {
             try {
                 const res = await apiFetch("/api/pipeline/status");
-                if (res.ok) setStatus(await res.json());
+                if (res.ok) {
+                    const next = (await res.json()) as PipelineStatus;
+                    setStatus(next);
+                    if (next.pending_review && next.review_manifest) {
+                        syncReviewFields(next.review_manifest);
+                    }
+                }
             } catch { /* ignore */ }
         };
 
@@ -302,7 +464,12 @@ export default function BroadcastCreatorStudio() {
                         ...prev,
                         logs: [...(prev.logs || []).slice(-49), line],
                     }));
-                    if (line.includes("Process complete!") || line.includes("CRITICAL ERROR:") || line.includes("Pipeline aborted")) {
+                    if (
+                        line.includes("Process complete!") ||
+                        line.includes("Ready for Human Review!") ||
+                        line.includes("CRITICAL ERROR:") ||
+                        line.includes("Pipeline aborted")
+                    ) {
                         void fetchStatus();
                     }
                 };
@@ -314,7 +481,7 @@ export default function BroadcastCreatorStudio() {
             if (intervalId) clearInterval(intervalId);
             if (ws) ws.close();
         };
-    }, [status.running, activeTab, user, session?.access_token, apiFetch]);
+    }, [status.running, activeTab, user, session?.access_token, apiFetch, syncReviewFields]);
 
     useEffect(() => {
         if (!user) return;
@@ -334,9 +501,21 @@ export default function BroadcastCreatorStudio() {
                         api_keys: { ...prev.api_keys, ...(data.api_keys || {}) },
                         tts: { ...prev.tts, ...(data.tts || {}) },
                         image: { ...prev.image, ...(data.image || {}) },
+                        video: { ...(prev.video || { visual_mode: "real_video", backend: "pexels", fallback: "pixabay" }), ...(data.video || {}) },
                         pipeline: { ...prev.pipeline, ...(data.pipeline || {}) },
                         channel_voice: { ...prev.channel_voice, ...(data.channel_voice || {}) },
                     }));
+                    if (data.pipeline?.aspect_ratio) setAspectRatio(data.pipeline.aspect_ratio);
+                    if (data.pipeline?.niche) {
+                        const savedNiche = data.pipeline.niche;
+                        if (NICHE_OPTIONS.includes(savedNiche)) {
+                            setSelectedNiche(savedNiche);
+                            setQuickIdeas(NICHE_QUICK_IDEAS[savedNiche] || NICHE_QUICK_IDEAS.Any);
+                        } else {
+                            setSelectedNiche("Custom");
+                            setCustomNiche(savedNiche);
+                        }
+                    }
                 }
                 if (scRes.ok) setSchedule(await scRes.json());
                 if (ytRes.ok) setYtStatus(await ytRes.json());
@@ -356,13 +535,170 @@ export default function BroadcastCreatorStudio() {
         setJobsLoading(false);
     }, [user, apiFetch]);
 
+    const effectiveNiche = selectedNiche === "Custom" ? (customNiche.trim() || "Any") : selectedNiche;
+    const activeArMeta = ASPECT_RATIO_OPTIONS.find((a) => a.id === aspectRatio) || ASPECT_RATIO_OPTIONS[0];
+
+    const handleNicheChange = (nextNiche: string) => {
+        setSelectedNiche(nextNiche);
+        if (nextNiche !== "Custom") {
+            setQuickIdeas(NICHE_QUICK_IDEAS[nextNiche] || NICHE_QUICK_IDEAS.Any);
+        }
+    };
+
+    const refreshQuickIdeas = async () => {
+        setLoadingIdeas(true);
+        try {
+            const res = await apiFetch("/api/topics/ideas", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ niche: effectiveNiche, count: 4 }),
+            });
+            if (res.ok) {
+                const data = (await res.json()) as { ideas?: string[] };
+                if (data.ideas && data.ideas.length > 0) setQuickIdeas(data.ideas);
+            }
+        } catch { /* ignore */ }
+        setLoadingIdeas(false);
+    };
+
+    const applyReviewEdits = async () => {
+        const m = status.review_manifest;
+        if (!m) return;
+        setReviewBusy(true);
+        try {
+            const sceneEdits = reviewScenes
+                .filter((s) => s.dirty)
+                .map((s) => ({
+                    scene_id: s.scene_id,
+                    video_query: s.video_query,
+                    image_prompt: s.image_prompt,
+                    narration_segment: s.narration_segment,
+                    regenerate_media: true,
+                    visual_mode: s.visual_mode || undefined,
+                }));
+            const res = await apiFetch(`/api/pipeline/${m.job_id}/edit`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    title: reviewTitle,
+                    voiceover_text: reviewVoiceover,
+                    scene_edits: sceneEdits,
+                }),
+            });
+            const data = (await res.json()) as { manifest?: ReviewManifest; detail?: string };
+            if (res.ok && data.manifest) {
+                setStatus((prev) => ({
+                    ...prev,
+                    video_url: data.manifest?.local_preview_url || data.manifest?.preview_url || prev.video_url,
+                    review_manifest: data.manifest,
+                    pending_review: true,
+                }));
+                syncReviewFields(data.manifest);
+                alert(`Updated to Revision v${data.manifest.revision}! Watch the updated preview on the right.`);
+            } else {
+                alert(data.detail || "Failed to apply edits.");
+            }
+        } catch {
+            alert("Error applying edits.");
+        }
+        setReviewBusy(false);
+    };
+
+    const approveAndPublish = async () => {
+        const m = status.review_manifest;
+        if (!m) return;
+        setReviewBusy(true);
+        try {
+            const res = await apiFetch(`/api/pipeline/${m.job_id}/publish`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ visibility: publishVisibility }),
+            });
+            const data = (await res.json()) as { url?: string; visibility?: string; detail?: string };
+            if (res.ok) {
+                setStatus((prev) => ({ ...prev, pending_review: false, review_manifest: null, progress: 100 }));
+                alert(`Published to YouTube (${publishVisibility.toUpperCase()})! ${data.url || ""}`);
+                await loadJobs();
+            } else {
+                alert(data.detail || "Publish failed.");
+            }
+        } catch {
+            alert("Error publishing video.");
+        }
+        setReviewBusy(false);
+    };
+
+    const discardReview = async () => {
+        const m = status.review_manifest;
+        if (!m || !confirm("Discard this draft video?")) return;
+        setReviewBusy(true);
+        try {
+            await apiFetch(`/api/pipeline/${m.job_id}/discard`, { method: "DELETE" });
+            setStatus((prev) => ({ ...prev, pending_review: false, review_manifest: null, progress: 0, video_url: null }));
+        } catch { /* ignore */ }
+        setReviewBusy(false);
+    };
+
+    const analyzeReferenceByUrl = async () => {
+        if (!referenceUrl.trim()) { alert("Paste a YouTube Short, Reel, or video URL first."); return; }
+        setAnalyzingRef(true);
+        try {
+            const res = await apiFetch("/api/reference/analyze", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url: referenceUrl.trim() }),
+            });
+            const data = (await res.json()) as { style_blueprint?: StyleBlueprint; detail?: string };
+            if (res.ok && data.style_blueprint) {
+                setStyleBlueprint(data.style_blueprint);
+            } else {
+                alert(data.detail || "Failed to analyze reference video.");
+            }
+        } catch {
+            alert("Error analyzing reference video.");
+        }
+        setAnalyzingRef(false);
+    };
+
+    const uploadReferenceFile = async (file: File | undefined) => {
+        if (!file) return;
+        setAnalyzingRef(true);
+        try {
+            const form = new FormData();
+            form.append("file", file);
+            const res = await apiFetch("/api/reference/upload", {
+                method: "POST",
+                body: form,
+            });
+            const data = (await res.json()) as { style_blueprint?: StyleBlueprint; detail?: string };
+            if (res.ok && data.style_blueprint) {
+                setStyleBlueprint(data.style_blueprint);
+                setReferenceUrl(file.name);
+            } else {
+                alert(data.detail || "Failed to analyze uploaded video.");
+            }
+        } catch {
+            alert("Error uploading reference video.");
+        }
+        setAnalyzingRef(false);
+    };
+
     const runPipeline = async () => {
         const currentTopic = topic;
-        setStatus({ running: true, progress: 0, logs: ["[INFO] Starting sequence..."], video_url: null, packaging: null });
+        setStatus({ running: true, progress: 0, logs: ["[INFO] Starting sequence..."], video_url: null, packaging: null, pending_review: false, review_manifest: null });
         const res = await apiFetch("/api/pipeline/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ topic: autoTrending ? null : currentTopic, language: settings.pipeline.language, mode: runMode }),
+            body: JSON.stringify({
+                topic: autoTrending ? null : currentTopic,
+                language: settings.pipeline.language,
+                mode: runMode,
+                niche: effectiveNiche,
+                aspect_ratio: aspectRatio,
+                require_approval: requireApproval,
+                reference_url: referenceUrl.trim() || null,
+                style_blueprint: styleBlueprint,
+            }),
         });
         if (!res.ok) {
             const err = (await res.json().catch(() => ({ detail: "Failed to start pipeline" }))) as { detail?: string };
@@ -688,12 +1024,55 @@ export default function BroadcastCreatorStudio() {
                                         </div>
 
                                         <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                                            {/* NICHE & VIDEO SIZE ROW */}
+                                            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+                                                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                                    <span style={{ fontSize: "11.5px", color: "var(--text-3)", fontWeight: 600 }}>Niche:</span>
+                                                    <select
+                                                        className="input"
+                                                        value={selectedNiche}
+                                                        onChange={(e) => handleNicheChange(e.target.value)}
+                                                        style={{ width: "auto", minWidth: "135px", padding: "6px 10px", fontSize: "12px" }}
+                                                    >
+                                                        {NICHE_OPTIONS.map((n) => (
+                                                            <option key={n} value={n}>{n === "Any" ? "Any Niche (Viral)" : n}</option>
+                                                        ))}
+                                                    </select>
+                                                    {selectedNiche === "Custom" && (
+                                                        <input
+                                                            type="text"
+                                                            value={customNiche}
+                                                            onChange={(e) => setCustomNiche(e.target.value)}
+                                                            placeholder="e.g. Stoicism, Cricket, Cars..."
+                                                            className="input"
+                                                            style={{ width: "180px", padding: "6px 10px", fontSize: "12px" }}
+                                                        />
+                                                    )}
+                                                </div>
+
+                                                <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                                                    <span style={{ fontSize: "11.5px", color: "var(--text-3)", fontWeight: 600 }}>Size:</span>
+                                                    {ASPECT_RATIO_OPTIONS.map((ar) => (
+                                                        <button
+                                                            key={ar.id}
+                                                            type="button"
+                                                            onClick={() => setAspectRatio(ar.id)}
+                                                            className={`choice-btn ${aspectRatio === ar.id ? "active" : ""}`}
+                                                            style={{ padding: "5px 9px", fontSize: "11.5px" }}
+                                                            title={ar.dims}
+                                                        >
+                                                            {ar.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
                                             <input
                                                 type="text"
                                                 value={topic}
                                                 onChange={(e) => setTopic(e.target.value)}
                                                 disabled={autoTrending}
-                                                placeholder={autoTrending ? "Auto-Viral Outlier discovery will choose the highest-scoring topic..." : "Enter your YouTube Short topic..."}
+                                                placeholder={autoTrending ? `Auto-Viral Outlier will discover a trending ${effectiveNiche} topic...` : `Enter any ${effectiveNiche === "Any" ? "" : effectiveNiche + " "}topic...`}
                                                 className="input"
                                                 style={{ padding: "11px 14px", fontSize: "13.5px", opacity: autoTrending ? 0.55 : 1 }}
                                             />
@@ -701,33 +1080,239 @@ export default function BroadcastCreatorStudio() {
                                             {!autoTrending && (
                                                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                                                     <span style={{ fontSize: "11px", color: "var(--text-3)", marginRight: "4px" }}>Quick ideas:</span>
-                                                    {QUICK_TOPICS.map((idea) => (
+                                                    {quickIdeas.map((idea) => (
                                                         <button key={idea} type="button" onClick={() => setTopic(idea)} className="choice-btn" style={{ padding: "4px 10px", fontSize: "11.5px" }}>
                                                             {idea}
                                                         </button>
                                                     ))}
+                                                    <button
+                                                        type="button"
+                                                        onClick={refreshQuickIdeas}
+                                                        disabled={loadingIdeas}
+                                                        className="btn-secondary"
+                                                        style={{ padding: "4px 9px", fontSize: "11px" }}
+                                                    >
+                                                        <IconRefresh /> {loadingIdeas ? "Generating..." : "Fresh Ideas"}
+                                                    </button>
                                                 </div>
                                             )}
+
+                                            {/* OPTIONAL REFERENCE VIDEO STYLE CLONER */}
+                                            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "var(--bg-input)", border: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                                    <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-2)" }}>
+                                                        Reference Video Style <span style={{ color: "var(--text-3)", fontWeight: 400 }}>(Optional · Clones pacing, captions &amp; color grade)</span>
+                                                    </span>
+                                                    {styleBlueprint && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setStyleBlueprint(null); setReferenceUrl(""); }}
+                                                            style={{ background: "none", border: "none", color: "var(--text-3)", fontSize: "11px", cursor: "pointer" }}
+                                                        >
+                                                            Clear Style
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                                                    <input
+                                                        type="text"
+                                                        value={referenceUrl}
+                                                        onChange={(e) => setReferenceUrl(e.target.value)}
+                                                        placeholder="Paste YouTube Short / Reel URL to clone its editing style..."
+                                                        className="input"
+                                                        style={{ flex: 1, minWidth: "220px", padding: "7px 10px", fontSize: "12px" }}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={analyzeReferenceByUrl}
+                                                        disabled={analyzingRef || !referenceUrl.trim()}
+                                                        className="btn-secondary"
+                                                        style={{ padding: "7px 12px", fontSize: "11.5px" }}
+                                                    >
+                                                        {analyzingRef ? "Analyzing..." : "Analyze URL"}
+                                                    </button>
+                                                    <label className="btn-secondary" style={{ padding: "7px 12px", fontSize: "11.5px", cursor: "pointer" }}>
+                                                        {analyzingRef ? "..." : "Upload MP4"}
+                                                        <input
+                                                            type="file"
+                                                            accept="video/mp4,video/webm,video/quicktime"
+                                                            style={{ display: "none" }}
+                                                            onChange={(e) => void uploadReferenceFile(e.target.files?.[0])}
+                                                        />
+                                                    </label>
+                                                </div>
+                                                {styleBlueprint && (
+                                                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", paddingTop: "2px" }}>
+                                                        <span className="mono" style={{ fontSize: "11px", padding: "3px 8px", borderRadius: "6px", background: "var(--emerald-soft)", border: "1px solid var(--emerald-border)", color: "var(--emerald)" }}>
+                                                            Style: {styleBlueprint.style_name}
+                                                        </span>
+                                                        <span className="mono" style={{ fontSize: "11px", padding: "3px 8px", borderRadius: "6px", background: "var(--bg-panel)", border: "1px solid var(--border)", color: "var(--text-2)" }}>
+                                                            {styleBlueprint.avg_cut_seconds}s cuts · {styleBlueprint.recommended_scenes} scenes
+                                                        </span>
+                                                        <span className="mono" style={{ fontSize: "11px", padding: "3px 8px", borderRadius: "6px", background: "var(--bg-panel)", border: "1px solid var(--border)", color: "var(--text-2)" }}>
+                                                            {styleBlueprint.wpm} WPM
+                                                        </span>
+                                                        <span className="mono" style={{ fontSize: "11px", padding: "3px 8px", borderRadius: "6px", background: "var(--bg-panel)", border: "1px solid var(--border)", color: "var(--amber)" }}>
+                                                            {styleBlueprint.color_grade} · captions: {styleBlueprint.caption_style?.position || "bottom"}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
 
                                             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", paddingTop: "6px", flexWrap: "wrap" }}>
                                                 <div style={{ display: "flex", gap: "8px" }}>
                                                     <button onClick={runPipeline} disabled={status.running} className="btn-record">
-                                                        <IconPlay size={12} /> {status.running ? "Rendering Short..." : "Generate & Render Short"}
+                                                        <IconPlay size={12} /> {status.running ? "Rendering Video..." : "Generate & Render Video"}
                                                     </button>
+                                                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "var(--text-2)", cursor: "pointer", padding: "0 6px" }}>
+                                                        <input type="checkbox" checked={requireApproval} onChange={(e) => setRequireApproval(e.target.checked)} style={{ accentColor: "var(--emerald)" }} />
+                                                        Human Review before Publish
+                                                    </label>
                                                     {status.running ? (
                                                         <button onClick={abortPipeline} className="btn-danger"><IconStop /> Abort</button>
                                                     ) : (
                                                         (status.progress > 0 || status.logs.length > 0) && (
-                                                            <button onClick={resetPipeline} className="btn-secondary"><IconRefresh /> New Short</button>
+                                                            <button onClick={resetPipeline} className="btn-secondary"><IconRefresh /> New Video</button>
                                                         )
                                                     )}
                                                 </div>
                                                 <span className="mono" style={{ fontSize: "11.5px", color: "var(--text-3)" }}>
-                                                    {settings.image.image_count} scenes · {settings.pipeline.language.toUpperCase()} · {settings.pipeline.upload_mode}
+                                                    {aspectRatio} · {effectiveNiche} · {settings.image.image_count} scenes · {settings.pipeline.language.toUpperCase()} · {settings.pipeline.upload_mode}
                                                 </span>
                                             </div>
                                         </div>
                                     </div>
+
+                                    {/* HUMAN VERIFICATION & SCENE EDITOR CHECKPOINT */}
+                                    {!status.running && status.pending_review && status.review_manifest && (
+                                        <div className="panel" style={{ borderColor: "var(--amber)", background: "var(--bg-panel)" }}>
+                                            <div className="panel-header" style={{ background: "var(--amber-soft)" }}>
+                                                <div>
+                                                    <div className="panel-title" style={{ color: "var(--amber)" }}>
+                                                        Human Verification Checkpoint · Revision v{status.review_manifest.revision}
+                                                    </div>
+                                                    <div className="panel-desc">
+                                                        Watch the preview on the right. Edit any scene &amp; re-render, or approve and choose YouTube visibility.
+                                                    </div>
+                                                </div>
+                                                <button type="button" onClick={discardReview} disabled={reviewBusy} className="btn-danger" style={{ padding: "6px 12px", fontSize: "11.5px" }}>
+                                                    Discard Draft
+                                                </button>
+                                            </div>
+
+                                            <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                                                {/* APPROVE & PUBLISH BAR */}
+                                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "12px 14px", borderRadius: "10px", background: "var(--emerald-soft)", border: "1px solid var(--emerald-border)" }}>
+                                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                                        <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--emerald)" }}>YouTube Visibility:</span>
+                                                        {(["private", "unlisted", "public"] as const).map((vis) => (
+                                                            <button
+                                                                key={vis}
+                                                                type="button"
+                                                                onClick={() => setPublishVisibility(vis)}
+                                                                className={`choice-btn ${publishVisibility === vis ? "active" : ""}`}
+                                                                style={{ padding: "5px 11px", fontSize: "11.5px", textTransform: "capitalize" }}
+                                                            >
+                                                                {vis}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                    <button type="button" onClick={approveAndPublish} disabled={reviewBusy} className="btn-record" style={{ padding: "8px 16px", fontSize: "12.5px" }}>
+                                                        <IconCheck /> {reviewBusy ? "Publishing..." : `Approve & Publish (${publishVisibility.toUpperCase()})`}
+                                                    </button>
+                                                </div>
+
+                                                {/* TITLE & VOICEOVER EDITS */}
+                                                <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: "10px" }}>
+                                                    <div>
+                                                        <label style={{ display: "block", fontSize: "11.5px", color: "var(--text-3)", marginBottom: "4px" }}>Video Title</label>
+                                                        <input className="input" value={reviewTitle} onChange={(e) => setReviewTitle(e.target.value)} />
+                                                    </div>
+                                                    <div>
+                                                        <label style={{ display: "block", fontSize: "11.5px", color: "var(--text-3)", marginBottom: "4px" }}>Voiceover Script (edit to re-synthesize narration)</label>
+                                                        <textarea
+                                                            className="input"
+                                                            rows={3}
+                                                            value={reviewVoiceover}
+                                                            onChange={(e) => setReviewVoiceover(e.target.value)}
+                                                            style={{ resize: "vertical", fontFamily: "inherit" }}
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                {/* SCENE-BY-SCENE EDITOR */}
+                                                <div>
+                                                    <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-2)", marginBottom: "8px" }}>
+                                                        Scene-by-Scene Storyboard (edit any scene&apos;s search query &amp; mark to regenerate)
+                                                    </div>
+                                                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                                                        {reviewScenes.map((sc, idx) => (
+                                                            <div
+                                                                key={sc.scene_id}
+                                                                style={{
+                                                                    display: "grid",
+                                                                    gridTemplateColumns: "72px 1fr 125px auto",
+                                                                    gap: "8px",
+                                                                    alignItems: "center",
+                                                                    padding: "8px 10px",
+                                                                    borderRadius: "8px",
+                                                                    background: "var(--bg-input)",
+                                                                    border: `1px solid ${sc.dirty ? "var(--amber)" : "var(--border)"}`,
+                                                                }}
+                                                            >
+                                                                <span className="mono" style={{ fontSize: "11px", fontWeight: 700, color: sc.dirty ? "var(--amber)" : "var(--text-3)" }}>
+                                                                    SCENE {String(sc.scene_id).padStart(2, "0")}
+                                                                </span>
+                                                                <input
+                                                                    className="input"
+                                                                    style={{ padding: "6px 10px", fontSize: "12px" }}
+                                                                    value={sc.video_query}
+                                                                    placeholder="Stock video search query..."
+                                                                    onChange={(e) => {
+                                                                        const next = [...reviewScenes];
+                                                                        next[idx] = { ...sc, video_query: e.target.value, dirty: true };
+                                                                        setReviewScenes(next);
+                                                                    }}
+                                                                />
+                                                                <select
+                                                                    className="input"
+                                                                    style={{ padding: "6px 8px", fontSize: "11.5px" }}
+                                                                    value={sc.visual_mode || "real_video"}
+                                                                    onChange={(e) => {
+                                                                        const next = [...reviewScenes];
+                                                                        next[idx] = { ...sc, visual_mode: e.target.value, dirty: true };
+                                                                        setReviewScenes(next);
+                                                                    }}
+                                                                >
+                                                                    <option value="real_video">Real Video</option>
+                                                                    <option value="ai_images">AI Image</option>
+                                                                </select>
+                                                                <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--text-2)", cursor: "pointer" }}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={Boolean(sc.dirty)}
+                                                                        onChange={(e) => {
+                                                                            const next = [...reviewScenes];
+                                                                            next[idx] = { ...sc, dirty: e.target.checked };
+                                                                            setReviewScenes(next);
+                                                                        }}
+                                                                        style={{ accentColor: "var(--amber)" }}
+                                                                    />
+                                                                    Regen
+                                                                </label>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                                                    <button type="button" onClick={applyReviewEdits} disabled={reviewBusy} className="btn-secondary" style={{ padding: "8px 16px", fontSize: "12px" }}>
+                                                        <IconRefresh /> {reviewBusy ? "Re-Rendering..." : "Apply Edits & Re-Render Video"}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
 
                                     {/* COMPLETION BANNER */}
                                     {!status.running && status.progress === 100 && (
@@ -819,18 +1404,18 @@ export default function BroadcastCreatorStudio() {
                                     </div>
                                 </div>
 
-                                {/* RIGHT ZONE: 9:16 VERTICAL SHORTS MONITOR */}
+                                {/* RIGHT ZONE: ADAPTIVE VIDEO MONITOR */}
                                 <div className="panel" style={{ padding: "18px 16px" }}>
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", padding: "0 4px" }}>
                                         <div>
-                                            <div className="panel-title" style={{ fontSize: "13px" }}>9:16 Shorts Monitor</div>
-                                            <div style={{ fontSize: "11px", color: "var(--text-3)" }}>Live playback &amp; feed preview</div>
+                                            <div className="panel-title" style={{ fontSize: "13px" }}>{aspectRatio} Studio Monitor</div>
+                                            <div style={{ fontSize: "11px", color: "var(--text-3)" }}>Live playback &amp; format preview</div>
                                         </div>
-                                        <span className="mono" style={{ fontSize: "10.5px", color: "var(--text-3)", padding: "2px 6px", border: "1px solid var(--border)", borderRadius: "4px" }}>1080×1920</span>
+                                        <span className="mono" style={{ fontSize: "10.5px", color: "var(--text-3)", padding: "2px 6px", border: "1px solid var(--border)", borderRadius: "4px" }}>{activeArMeta.dims}</span>
                                     </div>
 
-                                    <div className="phone-bezel">
-                                        <div className="phone-screen">
+                                    <div className="phone-bezel" style={{ borderRadius: aspectRatio === "16:9" ? "12px" : undefined, padding: aspectRatio === "16:9" ? "6px" : undefined }}>
+                                        <div className="phone-screen" style={{ aspectRatio: activeArMeta.cssRatio, borderRadius: aspectRatio === "16:9" ? "8px" : undefined }}>
                                             {latestVideoUrl && !status.running ? (
                                                 <video
                                                     key={latestVideoUrl}
@@ -1054,8 +1639,47 @@ export default function BroadcastCreatorStudio() {
 
                                     <div className="list-row" style={{ flexWrap: "wrap" }}>
                                         <div style={{ flex: "0 0 220px" }}>
-                                            <div style={{ fontSize: "13px", fontWeight: 600 }}>Visuals Engine (Images)</div>
-                                            <div style={{ fontSize: "11.5px", color: "var(--text-3)" }}>Cloudflare FLUX gives ~250 free/day</div>
+                                            <div style={{ fontSize: "13px", fontWeight: 600 }}>Visual Mode (CPU-Friendly)</div>
+                                            <div style={{ fontSize: "11.5px", color: "var(--text-3)" }}>Real HD stock video clips or AI images</div>
+                                        </div>
+                                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "10px" }}>
+                                            <div className="segmented" style={{ width: "fit-content" }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "pexels", fallback: "pixabay" }), visual_mode: "real_video" } })}
+                                                    className={`seg-btn ${(settings.video?.visual_mode || "real_video") === "real_video" ? "active" : ""}`}
+                                                >
+                                                    Real Video Clips (Free)
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "pexels", fallback: "pixabay" }), visual_mode: "ai_images" } })}
+                                                    className={`seg-btn ${settings.video?.visual_mode === "ai_images" ? "active" : ""}`}
+                                                >
+                                                    AI Images (Ken Burns)
+                                                </button>
+                                            </div>
+                                            {(settings.video?.visual_mode || "real_video") === "real_video" && (
+                                                <div className="choice-grid">
+                                                    {VIDEO_BACKENDS.map((b) => (
+                                                        <button
+                                                            key={b.id}
+                                                            type="button"
+                                                            onClick={() => setSettings({ ...settings, video: { ...(settings.video || { visual_mode: "real_video", fallback: "pixabay" }), backend: b.id } })}
+                                                            className={`choice-btn ${(settings.video?.backend || "pexels") === b.id ? "active" : ""}`}
+                                                        >
+                                                            {b.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="list-row" style={{ flexWrap: "wrap" }}>
+                                        <div style={{ flex: "0 0 220px" }}>
+                                            <div style={{ fontSize: "13px", fontWeight: 600 }}>AI Image Fallback Engine</div>
+                                            <div style={{ fontSize: "11.5px", color: "var(--text-3)" }}>Used in AI Images mode or fallback</div>
                                         </div>
                                         <div className="choice-grid" style={{ flex: 1 }}>
                                             {IMAGE_BACKENDS.map((b) => (
@@ -1082,6 +1706,9 @@ export default function BroadcastCreatorStudio() {
                                             </select>
                                             <select className="input" value={settings.image.image_count} onChange={(e) => setSettings({ ...settings, image: { ...settings.image, image_count: parseInt(e.target.value, 10) } })}>
                                                 {["4", "6", "8", "10"].map((c) => <option key={c} value={c}>{c} scenes</option>)}
+                                            </select>
+                                            <select className="input" value={settings.pipeline.aspect_ratio || "9:16"} onChange={(e) => { setSettings({ ...settings, pipeline: { ...settings.pipeline, aspect_ratio: e.target.value } }); setAspectRatio(e.target.value); }}>
+                                                {ASPECT_RATIO_OPTIONS.map((ar) => <option key={ar.id} value={ar.id}>{ar.label} ({ar.dims})</option>)}
                                             </select>
                                             <select className="input" value={settings.pipeline.upload_mode} onChange={(e) => setSettings({ ...settings, pipeline: { ...settings.pipeline, upload_mode: e.target.value } })}>
                                                 <option value="public">Public</option>

@@ -181,6 +181,7 @@ async def upload_video_via_api(
     video_path: Path,
     metadata: dict,
     user_config: dict | None = None,
+    visibility: str | None = None,
 ) -> dict:
     """
     Upload an MP4 file directly to YouTube via Data API v3 resumable upload.
@@ -190,7 +191,7 @@ async def upload_video_via_api(
         raise FileNotFoundError(f"Video not found: {video_path}")
 
     access_token = await get_valid_access_token(user_config)
-    upload_mode = str(get_user_conf("pipeline.upload_mode", user_config, "unlisted"))
+    upload_mode = str(visibility or get_user_conf("pipeline.upload_mode", user_config, "unlisted"))
     body = build_upload_body(metadata, upload_mode)
     file_size = Path(video_path).stat().st_size
 

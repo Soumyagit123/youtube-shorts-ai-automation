@@ -151,3 +151,41 @@ class ImageBackend(ABC):
             (True, "") if valid, (False, "error message") if not.
         """
         return (True, "")
+
+
+class VideoBackend(ABC):
+    """
+    Abstract base class for Real Video Clip backends (Pexels, Pixabay, Wikimedia).
+    """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        ...
+
+    @property
+    @abstractmethod
+    def requires_key(self) -> bool:
+        ...
+
+    @abstractmethod
+    async def fetch_clip(
+        self,
+        query: str,
+        output_path: str,
+        orientation: str = "portrait",
+        user_config: dict | None = None,
+        exclude_ids: set[str] | None = None,
+    ) -> tuple[str, str]:
+        """
+        Fetch a real video clip matching `query` and save to `output_path`.
+
+        Returns
+        -------
+        tuple[str, str]
+            (saved_file_path, clip_id) so callers can deduplicate clips across scenes.
+        """
+        ...
+
+    def validate_config(self, config: dict) -> tuple[bool, str]:
+        return (True, "")

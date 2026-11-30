@@ -26,6 +26,8 @@ DEFAULT_CONFIG: dict = {
         "youtube_data": "",
         "youtube_client_id": "",
         "youtube_client_secret": "",
+        "pexels": "",
+        "pixabay": "",
     },
     "tts": {
         "backend": "edge_tts",
@@ -48,8 +50,15 @@ DEFAULT_CONFIG: dict = {
         "width": 1080,
         "height": 1920,
     },
+    "video": {
+        "visual_mode": "real_video",
+        "backend": "pexels",
+        "fallback": "pixabay",
+    },
     "pipeline": {
         "language": "hi",
+        "niche": "Any",
+        "aspect_ratio": "9:16",
         "upload_mode": "unlisted",
         "output_folder": "output",
         "gemini_model": "gemini-2.5-flash",
@@ -62,11 +71,11 @@ DEFAULT_CONFIG: dict = {
     },
     "channel_voice": {
         "channel_name": "",
-        "niche_keywords": ["AI tools", "tech automation", "AI agents"],
-        "audience": "India, 18-30, Tech & Creators",
+        "niche_keywords": [],
+        "audience": "Curious global & Indian viewers, 18-35",
         "language_style": "Hinglish",
         "tone": "High-energy, punchy, curiosity-driven",
-        "hook_style": "Shocking stat or personal test (I tried X so you don't have to)",
+        "hook_style": "Shocking stat, mystery question, or personal experiment",
         "cta": "Follow karo aur notification on karo",
         "forbidden_words": ["clickbait", "guaranteed money"],
     },
@@ -135,10 +144,12 @@ class ConfigManager:
                 pipeline_data = response.data.get("pipeline_settings", {}) or {}
                 channel_voice_data = response.data.get("channel_voice") or pipeline_data.get("channel_voice", {}) or {}
                 youtube_oauth_data = response.data.get("youtube_oauth") or pipeline_data.get("youtube_oauth", {}) or {}
+                video_data = pipeline_data.get("video_settings", {}) or {}
                 user_data = {
                     "api_keys": response.data.get("api_keys", {}) or {},
                     "tts": response.data.get("tts_settings", {}) or {},
                     "image": response.data.get("image_settings", {}) or {},
+                    "video": video_data,
                     "pipeline": pipeline_data,
                     "channel_voice": channel_voice_data,
                     "youtube_oauth": youtube_oauth_data,
@@ -158,8 +169,11 @@ class ConfigManager:
             return False
 
         pipeline_payload = dict(updates.get("pipeline", {}) or {})
+        video_payload = updates.get("video", {}) or {}
         channel_voice_payload = updates.get("channel_voice", {}) or {}
         youtube_oauth_payload = updates.get("youtube_oauth", {}) or {}
+        if video_payload:
+            pipeline_payload["video_settings"] = video_payload
         if channel_voice_payload:
             pipeline_payload["channel_voice"] = channel_voice_payload
         if youtube_oauth_payload:

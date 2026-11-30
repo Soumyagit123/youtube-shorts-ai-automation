@@ -15,18 +15,20 @@ sys.path.append(str(BASE_DIR))
 sys.path.append(str(SITE_PACKAGES))
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Depends, Security, Header, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Depends, Security, Header, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from supabase import create_client, Client
 
-from config import get_logger, OUTPUT_DIR
+from config import ASPECT_RATIOS, TEMP_DIR, get_logger, OUTPUT_DIR
 from core.config_manager import config
 from core.scheduler import autopilot_scheduler
 from modules.packager import generate_packaging
 from modules.pipeline_runner import PipelineRunner
+from modules.researcher import NICHE_PRESETS, generate_quick_ideas
+from modules.style_analyzer import analyze_reference_video
 from modules.youtube_api import (
     build_auth_url,
     exchange_code_for_tokens,
@@ -176,7 +178,10 @@ def get_user_state(user_id: str):
             "progress": 0,
             "logs": [],
             "current_video_url": None,
-            "abort": False
+            "abort": False,
+            "job_id": None,
+            "pending_review": False,
+            "review_manifest": None,
         }
     return user_states[user_id]
 
@@ -191,6 +196,37 @@ class RunRequest(BaseModel):
     topic: Optional[str] = None
     language: str = "hi"
     mode: str = "full"
+    niche: Optional[str] = None
+    aspect_ratio: Optional[str] = None
+    require_approval: bool = True
+    reference_url: Optional[str] = None
+    style_blueprint: Optional[dict] = None
+
+class ReferenceAnalyzeRequest(BaseModel):
+    url: str
+
+class SceneEditItem(BaseModel):
+    scene_id: int
+    video_query: Optional[str] = None
+    image_prompt: Optional[str] = None
+    narration_segment: Optional[str] = None
+    regenerate_media: bool = True
+    visual_mode: Optional[str] = None
+
+class ReviewEditRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    tags: Optional[List[str]] = None
+    voiceover_text: Optional[str] = None
+    english_subtitle_text: Optional[str] = None
+    scene_edits: List[SceneEditItem] = []
+
+class PublishReviewRequest(BaseModel):
+    visibility: str = "unlisted"  # private | unlisted | public
+
+class TopicIdeasRequest(BaseModel):
+    niche: str = "Any"
+    count: int = 4
 
 # --- Endpoints ---
 
@@ -290,6 +326,8 @@ async def run_pipeline(req: RunRequest, background_tasks: BackgroundTasks, user:
     state["current_video_url"] = None
     state["abort"] = False
     state["job_id"] = job_id
+    state["pending_review"] = False
+    state["review_manifest"] = None
 
     # Load user-specific settings for the run
     user_config = config.load_user_config(user_id)
@@ -302,8 +340,122 @@ async def run_pipeline(req: RunRequest, background_tasks: BackgroundTasks, user:
         mode=req.mode,
         user_config=user_config,
         job_id=job_id,
+        niche=req.niche,
+        aspect_ratio=req.aspect_ratio,
+        require_approval=req.require_approval,
+        reference_url=req.reference_url,
+        style_blueprint=req.style_blueprint,
     )
     return {"status": "started", "job_id": job_id}
+
+@app.post("/api/reference/analyze")
+async def analyze_reference_url(req: ReferenceAnalyzeRequest, user: dict = Depends(get_current_user)):
+    """Extract a free CPU StyleBlueprint from any reference video URL via yt-dlp + Whisper + Gemini."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    try:
+        blueprint = await analyze_reference_video(url=req.url.strip(), user_config=user_config)
+        return {"status": "analyzed", "style_blueprint": blueprint}
+    except Exception as e:
+        log.error(f"Reference URL analysis failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/reference/upload")
+async def analyze_reference_upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Extract a free CPU StyleBlueprint from an uploaded reference MP4/MOV/WebM."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    suffix = Path(file.filename or "reference.mp4").suffix or ".mp4"
+    tmp_path = TEMP_DIR / f"ref_{uuid.uuid4()}{suffix}"
+    try:
+        content = await file.read()
+        tmp_path.write_bytes(content)
+        blueprint = await analyze_reference_video(file_path=tmp_path, user_config=user_config)
+        return {"status": "analyzed", "style_blueprint": blueprint}
+    except Exception as e:
+        log.error(f"Reference upload analysis failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+@app.get("/api/pipeline/{job_id}/review")
+async def get_review_manifest(job_id: str, user: dict = Depends(get_current_user)):
+    """Return the pending_review project manifest and scene storyboard."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    runner = get_user_runner(user_id)
+    manifest = runner.load_manifest(user_id, job_id)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Review manifest not found.")
+    return manifest
+
+@app.post("/api/pipeline/{job_id}/edit")
+async def edit_review_job(job_id: str, req: ReviewEditRequest, user: dict = Depends(get_current_user)):
+    """Apply scene-level / narration / metadata edits and re-render only affected parts."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    state = get_user_state(user_id)
+    if state["running"]:
+        raise HTTPException(status_code=400, detail="Pipeline is currently busy.")
+    runner = get_user_runner(user_id)
+    user_config = config.load_user_config(user_id)
+    try:
+        updated = await runner.edit_and_rerender(
+            user_id=user_id,
+            job_id=job_id,
+            edits=req.model_dump(exclude_none=True),
+            user_config=user_config,
+        )
+        return {"status": "rerendered", "manifest": updated}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        log.error(f"Edit & re-render failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/pipeline/{job_id}/publish")
+async def publish_reviewed(job_id: str, req: PublishReviewRequest, user: dict = Depends(get_current_user)):
+    """Approve and publish a reviewed video to YouTube with chosen visibility."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    state = get_user_state(user_id)
+    if state["running"]:
+        raise HTTPException(status_code=400, detail="Pipeline is currently busy.")
+    runner = get_user_runner(user_id)
+    user_config = config.load_user_config(user_id)
+    try:
+        res = await runner.publish_reviewed_job(
+            user_id=user_id,
+            job_id=job_id,
+            visibility=req.visibility,
+            user_config=user_config,
+        )
+        return res
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        log.error(f"Publish reviewed job failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/api/pipeline/{job_id}/discard")
+async def discard_reviewed(job_id: str, user: dict = Depends(get_current_user)):
+    """Discard a pending_review draft and free its workspace."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    runner = get_user_runner(user_id)
+    return runner.discard_reviewed_job(user_id, job_id)
+
+@app.get("/api/topics/presets")
+async def get_topic_presets():
+    """Return available cross-niche presets and supported video aspect ratios."""
+    return {
+        "niches": {k: {"ideas": v["ideas"]} for k, v in NICHE_PRESETS.items()},
+        "aspect_ratios": ASPECT_RATIOS,
+    }
+
+@app.post("/api/topics/ideas")
+async def get_topic_ideas(req: TopicIdeasRequest, user: dict = Depends(get_current_user)):
+    """Generate fresh viral topic ideas for any niche (free Gemini + preset fallback)."""
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    user_config = config.load_user_config(user_id)
+    ideas = await generate_quick_ideas(niche=req.niche, user_config=user_config, count=req.count)
+    return {"niche": req.niche, "ideas": ideas}
 
 @app.get("/api/jobs")
 async def list_jobs(user: dict = Depends(get_current_user)):
@@ -503,6 +655,9 @@ async def get_status(user: dict = Depends(get_current_user)):
         "logs": state["logs"][-40:],
         "video_url": state["current_video_url"],
         "packaging": state.get("packaging"),
+        "job_id": state.get("job_id"),
+        "pending_review": bool(state.get("pending_review", False)),
+        "review_manifest": state.get("review_manifest"),
     }
 
 @app.websocket("/ws/logs")
