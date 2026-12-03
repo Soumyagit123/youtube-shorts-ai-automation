@@ -1,29 +1,40 @@
 ---
 name: yt-creator-automation
-description: Antigravity-native YouTube Shorts automation skill pack (Gemini 2.5 Flash). Covers outlier virality research, brand-voice scripting, title/thumbnail PAIR CHECK packaging, and triggering the local YT-Short Creator AI SaaS pipeline.
+description: Antigravity-native YouTube Shorts & VOD automation skill pack (Gemini 2.5 Flash + youtube-agent-skill quality engines). Covers outlier virality research + formula tagging, 21-formula hook tournament grading, brand-voice scripting, deep Title/Thumbnail PAIR CHECK linting, EDL/Chapters/Shorts repurposing, retention leak diagnosis, and triggering the local YT-Short Creator AI SaaS pipeline.
 ---
 
-# YT-Short Creator AI — Antigravity Automation Skill
+# YT-Short Creator AI — Antigravity Pro Automation Skill
 
-Use this skill when the user wants to run, schedule, or optimize automated YouTube Shorts production using **Gemini + YT-Short Creator AI** (`SaaS_Project`).
+Use this skill when the user wants to run, schedule, or optimize automated YouTube Shorts & VOD production using **Gemini + YT-Short Creator AI** (`SaaS_Project`).
 
-## Capabilities (Gemini-Native Port of `youtube-agent-skill`)
+## Capabilities (Gemini-Native + Full `youtube-agent-skill` Quality Engines)
 
-1. **Outlier Virality Research (`backend/modules/researcher.py`)**
-   - Uses `find_viral_topic(user_config, past_topics)` to score recent niche videos by outlier multiplier (`views ÷ channel median`) via YouTube Data API v3, deduplicating against past `video_jobs`, with automatic fallback to Google Trends and AI/Tech RSS feeds.
+1. **Outlier Virality Research + Formula Classification (`backend/modules/researcher.py`)**
+   - Uses `find_viral_topic(user_config, past_topics)` to score recent niche videos by outlier multiplier (`views ÷ channel median`) via YouTube Data API v3 or zero-key `yt-dlp`, deduplicating against past `video_jobs`, and classifying the winning outlier's hook formula against the 21 formulas in `backend/modules/hooks.json`.
 
-2. **Brand-Voice Scripting (`backend/modules/scripter.py`)**
-   - Injects the user's `channel_voice` persona (`audience`, `language_style`, `tone`, `hook_style`, `cta`, `forbidden_words`) into Gemini 2.5 Flash structured JSON output.
+2. **21-Formula Hook Tournament & Brand-Voice Scripting (`backend/modules/hook_scorer.py`, `backend/modules/scripter.py`)**
+   - Injects `channel_voice` (`voice.md`) + 21 proven hook formulas into Gemini 2.5 Flash.
+   - Generates **5 candidate hooks** and grades every candidate deterministically (`score_hook()` across Specificity, Address, Stakes, Curiosity, Brevity with weakest-link weighting: `60% mean + 40% min`), logging the winning hook score and formula.
+   - Standalone endpoint: `POST /api/tools/score-hook`.
 
-3. **Title & Thumbnail Packaging + PAIR CHECK (`backend/modules/packager.py`)**
-   - Generates 3 paired Title + Thumbnail A/B/C variants and runs deterministic `run_pair_check(title, thumbnail_text)`:
-     - Mobile fit: `len(title) <= 60`
+3. **Deep Title & Thumbnail Packaging + PAIR CHECK Linter (`backend/modules/packager.py`)**
+   - Generates **5 paired Title + Thumbnail A–E variants** and lints each deterministically with `run_pair_check(title, thumbnail_text)`:
+     - Desktop fit (`<= 60` chars) + 40-char mobile truncation preview
      - Zero repeated content words between thumbnail overlay text and title
-     - Concise thumbnail text (`<= 5` words)
+     - Crisp thumbnail text (`1–4` words)
+     - Max 2 ALL-CAPS words, vague clickbait word penalty, concrete figure check, front-loaded subject check
+   - Standalone endpoint: `POST /api/tools/lint-title`.
 
-4. **Studio Video Render (`backend/modules/video_builder.py`)**
-   - Applies Ken Burns `zoompan`, FFmpeg EDL silence trimming (`silenceremove`), optional ducked BGM, and word-level karaoke ASS captions (using Edge-TTS `WordBoundary` timestamps).
+4. **VOD Transcript EDL, Validated Chapters & Shorts Finder (`backend/modules/transcript_tools.py`)**
+   - `analyze_deadair()`: detects `DEAD` air gaps, `FILLER` cues, and `REPEAT` retakes from SRT/VTT/Whisper JSON.
+   - `generate_chapters()`: outputs YouTube-valid chapters (`0:00` start, ≥3 chapters, ≥10s each).
+   - `find_short_candidates()`: finds self-contained 20–55s Shorts clips inside long VODs and scores their opening lines.
+   - Standalone endpoint: `POST /api/tools/transcript-edl`.
 
-5. **Autopilot Scheduling**
-   - Multi-tenant SaaS users configure schedules via `/api/schedule` (`backend/core/scheduler.py`).
-   - For local personal channel autopilot, pair this skill with Antigravity's `/schedule` command to trigger a daily run via `POST http://127.0.0.1:8000/api/pipeline/run`.
+5. **Audience Retention Leak Analyzer (`backend/modules/retention_analyzer.py`)**
+   - Parses YouTube Studio retention CSV + optional transcript to isolate `hook_leak`, steepest `cliffs` (and what was said at each drop), and middle `slide`.
+   - Standalone endpoint: `POST /api/tools/retention`.
+
+6. **Studio Video Render & Autopilot (`backend/modules/video_builder.py`, `backend/core/scheduler.py`)**
+   - Applies Ken Burns `zoompan` / real stock B-roll, FFmpeg silence trimming, optional ducked BGM, and word-level karaoke ASS captions.
+   - Multi-tenant SaaS scheduling via `/api/schedule`, or local personal channel autopilot with Antigravity `/schedule` calling `POST http://127.0.0.1:8000/api/pipeline/run`.

@@ -31,6 +31,7 @@ from pytrends.request import TrendReq
 
 from config import DEFAULT_TOPICS, GEMINI_MODEL, get_logger
 from core.utils import get_user_conf
+from modules.hook_scorer import classify_formula
 
 log = get_logger("researcher")
 
@@ -472,41 +473,46 @@ async def find_viral_topic(
         or os.getenv("YOUTUBE_API_KEY", "").strip()
     )
 
+    def _with_formula(brief: dict) -> dict:
+        formula, _ = classify_formula(brief.get("reference_title") or brief.get("topic") or "")
+        brief["hook_formula"] = formula
+        return brief
+
     # 1. Try YouTube Data API v3 Outlier (if key is present)
     outlier = await _fetch_youtube_outliers_api(yt_key, queries, past_topics=past_topics)
     if outlier:
         outlier["niche"] = active_niche
-        return outlier
+        return _with_formula(outlier)
 
     # 2. Try Free Zero-Key yt-dlp YouTube Shorts Outlier Scanner
     ytdlp_outlier = await _fetch_ytdlp_outliers(queries, past_topics=past_topics)
     if ytdlp_outlier:
         ytdlp_outlier["niche"] = active_niche
-        return ytdlp_outlier
+        return _with_formula(ytdlp_outlier)
 
     # 3. Try Google Trends
     trend = await _fetch_from_pytrends(active_niche, queries)
     if trend and not _is_duplicate_topic(trend, past_topics):
-        return {
+        return _with_formula({
             "topic": trend,
             "reference_title": trend,
             "outlier_score": 2.0,
             "source": "pytrends",
             "niche": active_niche,
             "blueprint_pattern": f"Real-time rising search trend ({active_niche})",
-        }
+        })
 
     # 4. Try Dynamic Niche RSS + Reddit
     rss_topic = await _fetch_from_niche_rss_and_reddit(active_niche, queries, past_topics=past_topics)
     if rss_topic:
-        return {
+        return _with_formula({
             "topic": rss_topic,
             "reference_title": rss_topic,
             "outlier_score": 1.6,
             "source": "niche_rss",
             "niche": active_niche,
             "blueprint_pattern": f"Trending {active_niche} story",
-        }
+        })
 
     # 5. Safe preset fallback
     preset = NICHE_PRESETS.get(active_niche)
@@ -514,14 +520,14 @@ async def find_viral_topic(
     non_dup = [t for t in pool if not _is_duplicate_topic(t, past_topics)]
     fallback = random.choice(non_dup or pool)
     log.warning(f"All live sources unavailable — using {active_niche} fallback topic: {fallback!r}")
-    return {
+    return _with_formula({
         "topic": fallback,
         "reference_title": fallback,
         "outlier_score": 1.0,
         "source": "default",
         "niche": active_niche,
         "blueprint_pattern": f"Evergreen viral {active_niche} hook",
-    }
+    })
 
 
 async def find_trending_topic(user_config: dict | None = None, niche: str | None = None) -> str:

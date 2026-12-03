@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/lib/supabase";
+import QualityLabPanel from "@/components/QualityLabPanel";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = API_BASE.replace(/^http/, "ws");
@@ -12,9 +13,22 @@ interface PairCheckResult {
     score: number;
     title_length: number;
     mobile_fit: boolean;
+    mobile_head?: string;
     no_repeated_words: boolean;
     repeated_words: string[];
     thumb_punchy: boolean;
+    issues?: { kind: string; message: string }[];
+    good?: string[];
+}
+
+interface HookAnalysis {
+    winning_hook: string;
+    verdict: number;
+    band: string;
+    formula: string;
+    properties: Record<string, number>;
+    weakest: string;
+    fix_tip: string;
 }
 
 interface PackagingVariant {
@@ -82,6 +96,7 @@ interface PipelineStatus {
     logs: string[];
     video_url: string | null;
     packaging?: PackagingData | null;
+    hook_analysis?: HookAnalysis | null;
     job_id?: string | null;
     pending_review?: boolean;
     review_manifest?: ReviewManifest | null;
@@ -305,6 +320,9 @@ const IconStudio = () => (
 const IconArchive = () => (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
 );
+const IconQuality = () => (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20V10" /><path d="M18 20V4" /><path d="M6 20v-4" /></svg>
+);
 const IconSettings = () => (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
 );
@@ -336,7 +354,7 @@ const IconStop = () => (
 export default function BroadcastCreatorStudio() {
     const { user, session, loading, signOut } = useAuth();
     const [theme, setTheme] = useState<"dark" | "light">("dark");
-    const [activeTab, setActiveTab] = useState<"pipeline" | "settings" | "history">("pipeline");
+    const [activeTab, setActiveTab] = useState<"pipeline" | "tools" | "settings" | "history">("pipeline");
     const [settingsSection, setSettingsSection] = useState<"credentials" | "engines" | "persona" | "publishing">("credentials");
     const [status, setStatus] = useState<PipelineStatus>({ running: false, progress: 0, logs: [], video_url: null, packaging: null });
     const [jobs, setJobs] = useState<VideoJob[]>([]);
@@ -906,6 +924,9 @@ export default function BroadcastCreatorStudio() {
                         <button onClick={() => setActiveTab("pipeline")} className={`nav-btn ${activeTab === "pipeline" ? "active" : ""}`}>
                             <IconStudio /> Production Studio
                         </button>
+                        <button onClick={() => setActiveTab("tools")} className={`nav-btn ${activeTab === "tools" ? "active" : ""}`}>
+                            <IconQuality /> Quality Lab
+                        </button>
                         <button onClick={() => { setActiveTab("history"); void loadJobs(); }} className={`nav-btn ${activeTab === "history" ? "active" : ""}`}>
                             <IconArchive /> Video Archive
                         </button>
@@ -951,7 +972,7 @@ export default function BroadcastCreatorStudio() {
                 <header className="topbar">
                     <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
                         <h1 className="display" style={{ fontSize: "16px", fontWeight: 700 }}>
-                            {activeTab === "pipeline" ? "Production Studio" : activeTab === "history" ? "Video Archive" : "Settings & Integrations"}
+                            {activeTab === "pipeline" ? "Production Studio" : activeTab === "tools" ? "Quality Lab" : activeTab === "history" ? "Video Archive" : "Settings & Integrations"}
                         </h1>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", fontWeight: 600, color: status.running ? "var(--amber)" : "var(--emerald)", background: status.running ? "var(--amber-soft)" : "var(--emerald-soft)", border: `1px solid ${status.running ? "rgba(245,158,11,0.3)" : "var(--emerald-border)"}`, padding: "3px 10px", borderRadius: "999px" }}>
                             <span className="status-dot" style={{ background: status.running ? "var(--amber)" : "var(--emerald)" }} />
@@ -1362,15 +1383,64 @@ export default function BroadcastCreatorStudio() {
                                                 })}
                                             </div>
 
+                                            {status.hook_analysis && (
+                                                <div style={{ marginTop: "14px", padding: "12px 14px", borderRadius: "10px", background: "var(--bg-input)", border: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: "8px" }}>
+                                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                                                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                                            <span
+                                                                className="status-dot"
+                                                                style={{
+                                                                    background:
+                                                                        status.hook_analysis.band === "STRONG"
+                                                                            ? "var(--emerald)"
+                                                                            : status.hook_analysis.band === "WORKABLE"
+                                                                            ? "var(--amber)"
+                                                                            : "#ef4444",
+                                                                }}
+                                                            />
+                                                            <span className="mono" style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-1)" }}>
+                                                                HOOK GRADER · {status.hook_analysis.verdict}/100 ({status.hook_analysis.band})
+                                                            </span>
+                                                            <span className="mono" style={{ fontSize: "11px", color: "var(--text-3)" }}>
+                                                                Formula: {status.hook_analysis.formula}
+                                                            </span>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setActiveTab("tools")}
+                                                            className="btn-secondary"
+                                                            style={{ padding: "3px 9px", fontSize: "11px" }}
+                                                        >
+                                                            Open Quality Lab
+                                                        </button>
+                                                    </div>
+                                                    <div style={{ fontSize: "12.5px", color: "var(--text-1)", lineHeight: 1.4 }}>
+                                                        &ldquo;{status.hook_analysis.winning_hook}&rdquo;
+                                                    </div>
+                                                    <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "10.5px" }} className="mono">
+                                                        {Object.entries(status.hook_analysis.properties || {}).map(([k, v]) => (
+                                                            <span key={k} style={{ color: "var(--text-3)" }}>
+                                                                {k}: <strong style={{ color: v >= 72 ? "var(--emerald)" : v >= 50 ? "var(--amber)" : "#ef4444" }}>{v}</strong>
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {selectedPkg && (
-                                                <div style={{ marginTop: "14px", padding: "12px 14px", borderRadius: "10px", background: "var(--cobalt-soft)", border: "1px solid var(--cobalt-border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                                                <div style={{ marginTop: "12px", padding: "12px 14px", borderRadius: "10px", background: "var(--cobalt-soft)", border: "1px solid var(--cobalt-border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                                                     <div>
                                                         <div style={{ fontSize: "11px", fontWeight: 700, color: "#93c5fd", marginBottom: "2px" }}>
-                                                            PAIR CHECK · VARIANT {selectedPkg.variant} · {selectedPkg.pair_check?.passed ? "PASSED" : "REVIEW"}
+                                                            PAIR CHECK · VARIANT {selectedPkg.variant} · {selectedPkg.pair_check?.score ?? 0}/100 · {selectedPkg.pair_check?.passed ? "PASSED" : "REVIEW"}
                                                         </div>
                                                         <div style={{ fontSize: "13.5px", fontWeight: 600, color: "var(--text-1)" }}>
                                                             {selectedPkg.title} <span className="mono" style={{ fontSize: "11px", color: "var(--text-3)" }}>({selectedPkg.pair_check?.title_length}/60)</span>
                                                         </div>
+                                                        {selectedPkg.pair_check?.issues && selectedPkg.pair_check.issues.length > 0 && (
+                                                            <div style={{ fontSize: "11px", color: "var(--amber)", marginTop: "3px" }}>
+                                                                Note: {selectedPkg.pair_check.issues[0].message}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                     <span className="mono" style={{ fontSize: "11.5px", padding: "4px 10px", borderRadius: "6px", background: "var(--bg-input)", border: "1px solid var(--border)", color: "var(--amber)" }}>
                                                         Thumb: {selectedPkg.thumbnail_text}
@@ -1458,6 +1528,15 @@ export default function BroadcastCreatorStudio() {
                                 </div>
                             </div>
                         </div>
+                    )}
+
+                    {/* TAB 1B: CREATOR QUALITY LAB */}
+                    {activeTab === "tools" && (
+                        <QualityLabPanel
+                            apiFetch={apiFetch}
+                            initialTitle={selectedPkg?.title}
+                            initialThumb={selectedPkg?.thumbnail_text}
+                        />
                     )}
 
                     {/* TAB 2: VISUAL VIDEO ARCHIVE GRID */}

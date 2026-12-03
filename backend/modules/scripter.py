@@ -16,6 +16,7 @@ from google.genai import errors, types
 
 from config import GEMINI_MODEL, VOICEOVER_LANG, get_logger, resolve_aspect_ratio
 from core.utils import get_user_conf
+from modules.hook_scorer import format_formulas_for_prompt, rank_hooks, score_hook
 
 log = get_logger("scripter")
 
@@ -55,10 +56,12 @@ def _build_prompt(
 
     blueprint_block = ""
     if research_brief and research_brief.get("source") in ("youtube_outlier", "ytdlp_outlier"):
+        formula_note = research_brief.get("hook_formula", "Unclassified")
         blueprint_block = (
             f"\nVIRAL OUTLIER BLUEPRINT:\n"
             f"- Winning Reference: \"{research_brief.get('reference_title', topic)}\"\n"
             f"- Outlier Multiplier: {research_brief.get('outlier_score', 1.0)}x channel median\n"
+            f"- Detected Hook Formula: {formula_note}\n"
             f"- Deconstruct WHY this title/concept went viral, then adapt the angle uniquely for THIS channel.\n"
         )
 
@@ -74,6 +77,8 @@ def _build_prompt(
             f"- Mirror this exact pacing, hook energy, and visual aesthetic across all scenes.\n"
         )
 
+    formulas_block = format_formulas_for_prompt(12)
+
     return f"""You are an elite viral YouTube video scriptwriter and retention strategist specializing in {niche_label}.
 
 CHANNEL VOICE PROFILE (voice.md):
@@ -86,20 +91,32 @@ CHANNEL VOICE PROFILE (voice.md):
 - Closing CTA: {cta}
 - Forbidden Words/Clichés: {forbidden_str}
 {blueprint_block}{style_block}
-IMPORTANT RULES:
+PROVEN HOOK FORMULAS (pick 5 distinct formulas for "hook_candidates", then open "voiceover_text" with the strongest one):
+{formulas_block}
+
+RETENTION & SCRIPTING RULES:
+- NO channel intro, NO "hey guys", NO "welcome back", NO early subscribe pitch (kills 0:30 retention).
+- Confirm the title's promise in the very first sentence (9-24 words, concrete number/name, speak directly to "you", name the stakes, open a curiosity gap).
 - "voiceover_text" MUST be written in {lang_style}. {hindi_note}
 - "english_subtitle_text" MUST be clean, punchy English (or Hinglish Latin script if Hinglish) with NO emojis and NO special symbols — used directly for video subtitles.
 - "scenes" MUST contain EXACTLY {image_count} objects covering the entire narration from hook to CTA.
 - Each scene's "video_query" MUST be a 2-4 word English stock-footage search query (e.g. "ocean waves drone", "person running sunrise", "ancient library books").
 - Each scene's "image_prompt" MUST be a detailed English visual prompt framed for {framing_desc}.
 - "title" MUST be max 58 characters (so it never truncates on mobile).
-- "description" and "tags" MUST be in English for YouTube SEO.
+- "description" and "tags" MUST be in English for YouTube SEO (first 2 lines of description = search snippet, max 15 focused tags).
 
 Output ONLY a valid JSON object matching this exact schema:
 {{
-  "voiceover_text": "<45-60 second energetic narration — 112 to 150 words, shocking hook opening, short punchy sentences, closing CTA>",
+  "hook_candidates": [
+    "<Candidate hook 1 in English/Hinglish, 9-24 words, concrete & high stakes>",
+    "<Candidate hook 2 using a different formula>",
+    "<Candidate hook 3 using a different formula>",
+    "<Candidate hook 4 using a different formula>",
+    "<Candidate hook 5 using a different formula>"
+  ],
+  "voiceover_text": "<45-60 second energetic narration — 112 to 150 words, starting with the strongest hook, short punchy sentences, one closing CTA>",
   "english_subtitle_text": "<exact clean English/Latin translation of voiceover_text, no emojis>",
-  "hook_blueprint": "<1-line summary of the psychological hook pattern used>",
+  "hook_blueprint": "<1-line summary of the psychological hook formula used>",
   "scenes": [
     {{
       "scene_id": 1,
@@ -223,7 +240,34 @@ async def generate_script(
             if "english_subtitle_text" not in script or not script["english_subtitle_text"].strip():
                 script["english_subtitle_text"] = script["voiceover_text"]
 
-            log.info(f"Script generated: {script['metadata']['title']} ({len(script['scenes'])} scenes)")
+            # Run deterministic 21-formula Hook Tournament grader
+            raw_candidates = [
+                str(c).strip()
+                for c in (script.get("hook_candidates") or [])
+                if str(c).strip()
+            ]
+            first_line = re.split(r"(?<=[.!?])\s+", script["english_subtitle_text"].strip())[0].strip()
+            if first_line and first_line not in raw_candidates:
+                raw_candidates.append(first_line)
+            ranked_hooks = rank_hooks(raw_candidates) if raw_candidates else [score_hook(first_line)]
+            winner = ranked_hooks[0]
+            script["hook_analysis"] = {
+                "winning_hook": winner["hook"],
+                "verdict": winner["verdict"],
+                "band": winner["band"],
+                "formula": winner["formula"],
+                "properties": winner["properties"],
+                "weakest": winner["weakest"],
+                "fix_tip": winner["fix_tip"],
+                "candidates": ranked_hooks[:5],
+            }
+            if not script.get("hook_blueprint"):
+                script["hook_blueprint"] = f"{winner['formula']} ({winner['verdict']}/100 {winner['band']})"
+
+            log.info(
+                f"Script generated: {script['metadata']['title']} ({len(script['scenes'])} scenes) | "
+                f"Hook Grader: {winner['verdict']}/100 [{winner['band']}] ({winner['formula']})"
+            )
             return script
 
         except errors.ClientError as e:

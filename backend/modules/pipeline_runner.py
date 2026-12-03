@@ -208,8 +208,8 @@ class PipelineRunner:
             self._update_job(job_id, {"topic": topic, "status": "scripting"})
             self._check_abort()
 
-            # ── 2. Brand-Voice Script Generation ──────────────────────────
-            self._log("Generating brand-voice script via Gemini...", 28)
+            # ── 2. Brand-Voice Script Generation + Hook Tournament ────────
+            self._log("Generating brand-voice script + 5-hook tournament via Gemini...", 28)
             script = await generate_script(
                 topic,
                 lang=lang,
@@ -219,10 +219,18 @@ class PipelineRunner:
                 aspect_ratio=active_ar,
                 style_blueprint=style_blueprint,
             )
+            hook_analysis = script.get("hook_analysis")
+            if hook_analysis:
+                self.state["hook_analysis"] = hook_analysis
+                self._log(
+                    f"Hook Grader Winner: {hook_analysis['verdict']}/100 [{hook_analysis['band']}] "
+                    f"via '{hook_analysis['formula']}' (weakest: {hook_analysis['weakest']})",
+                    32,
+                )
 
             # ── 3. Title & Thumbnail Packaging + PAIR CHECK ───────────────
             self._check_abort()
-            self._log("Running Title & Thumbnail PAIR CHECK...", 35)
+            self._log("Running 5-variant Title & Thumbnail PAIR CHECK linter...", 35)
             packaging = await generate_packaging(
                 topic=topic,
                 base_title=script["metadata"]["title"],
@@ -232,6 +240,14 @@ class PipelineRunner:
             selected_pkg = packaging.get("selected", {})
             if selected_pkg.get("title"):
                 script["metadata"]["title"] = selected_pkg["title"]
+            pc = selected_pkg.get("pair_check", {})
+            if pc:
+                self._log(
+                    f"Packaging Winner [Variant {selected_pkg.get('variant', 'A')}]: "
+                    f"score {pc.get('score', 0)}/100 ({'PASS' if pc.get('passed') else 'WARN'}) — "
+                    f"\"{selected_pkg.get('title', '')}\" | Thumb: \"{selected_pkg.get('thumbnail_text', '')}\"",
+                    38,
+                )
             self.state["packaging"] = packaging
 
             # ── 4. Voiceover Synthesis ────────────────────────────────────

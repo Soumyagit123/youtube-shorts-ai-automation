@@ -655,10 +655,70 @@ async def get_status(user: dict = Depends(get_current_user)):
         "logs": state["logs"][-40:],
         "video_url": state["current_video_url"],
         "packaging": state.get("packaging"),
+        "hook_analysis": state.get("hook_analysis"),
         "job_id": state.get("job_id"),
         "pending_review": bool(state.get("pending_review", False)),
         "review_manifest": state.get("review_manifest"),
     }
+
+
+# ── Pro Creator Quality-Control Tools (youtube-agent-skill engines) ──────────
+
+class HookScoreRequest(BaseModel):
+    hooks: list[str]
+
+class TitleLintRequest(BaseModel):
+    title: str
+    thumbnail_text: Optional[str] = ""
+
+class TranscriptRequest(BaseModel):
+    transcript: str
+    floor: Optional[float] = 0.45
+    target_chapters: Optional[int] = 7
+
+class RetentionRequest(BaseModel):
+    csv_text: str
+    transcript: Optional[str] = None
+    duration_seconds: Optional[float] = None
+
+
+@app.post("/api/tools/score-hook")
+async def api_score_hook(req: HookScoreRequest, user: dict = Depends(get_current_user)):
+    from modules.hook_scorer import rank_hooks
+    ranked = rank_hooks(req.hooks)
+    return {"winner": ranked[0] if ranked else None, "ranked": ranked}
+
+
+@app.post("/api/tools/lint-title")
+async def api_lint_title(req: TitleLintRequest, user: dict = Depends(get_current_user)):
+    from modules.packager import run_pair_check
+    return run_pair_check(req.title, req.thumbnail_text or "")
+
+
+@app.post("/api/tools/transcript-edl")
+async def api_transcript_edl(req: TranscriptRequest, user: dict = Depends(get_current_user)):
+    from modules.transcript_tools import analyze_deadair, find_short_candidates, generate_chapters, parse_transcript
+    cues = parse_transcript(req.transcript)
+    if not cues:
+        raise HTTPException(status_code=400, detail="Could not parse any transcript cues (use SRT, VTT, or Whisper JSON).")
+    return {
+        "edl": analyze_deadair(cues, floor=req.floor or 0.45),
+        "chapters": generate_chapters(cues, target=req.target_chapters or 7),
+        "shorts_candidates": find_short_candidates(cues),
+    }
+
+
+@app.post("/api/tools/retention")
+async def api_retention_analyze(req: RetentionRequest, user: dict = Depends(get_current_user)):
+    from modules.retention_analyzer import analyze_retention
+    try:
+        return analyze_retention(
+            csv_text=req.csv_text,
+            transcript_text=req.transcript,
+            duration_seconds=req.duration_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @app.websocket("/ws/logs")
 async def websocket_endpoint(
