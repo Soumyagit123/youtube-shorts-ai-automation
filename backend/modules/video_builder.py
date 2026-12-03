@@ -292,7 +292,7 @@ async def build_video(
         duration_per_image = total_duration / n
         log.info(f"Images: {n} × {duration_per_image:.2f}s each")
 
-        # ── STEP 1: Prepare each scene (Real Video Clip OR Ken Burns Image) ─
+        # ── STEP 1: Prepare each scene (Real Video Clip OR Dynamic Motion Image) ─
         VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
         scene_clips: list[Path] = []
         for idx, media_path in enumerate(image_paths, start=1):
@@ -306,8 +306,10 @@ async def build_video(
                     "-i", str(media_path),
                     "-t", f"{duration_per_image:.2f}",
                     "-vf", (
+                        f"setpts=PTS-STARTPTS,"
                         f"scale={vid_w}:{vid_h}:force_original_aspect_ratio=increase,"
                         f"crop={vid_w}:{vid_h},"
+                        f"setsar=1,"
                         f"fps={VIDEO_FPS}"
                     ),
                     "-an",
@@ -315,12 +317,28 @@ async def build_video(
                     "-preset", "veryfast",
                     "-pix_fmt", "yuv420p",
                     "-r", str(VIDEO_FPS),
+                    "-video_track_timescale", "90000",
                     str(scene_path),
                 ]
                 await _run_ffmpeg(cmd, f"video_clip_{idx}")
             else:
-                log.info(f"  Step 1: Ken Burns zoom → scene {idx}/{n} ({vid_w}x{vid_h})")
+                log.info(f"  Step 1: Dynamic motion → scene {idx}/{n} ({vid_w}x{vid_h})")
                 d_frames = max(int(duration_per_image * VIDEO_FPS), 1)
+                # Alternate 4 dynamic camera moves across scenes so the video feels alive
+                move = (idx - 1) % 4
+                if move == 0:
+                    # Punch zoom-in
+                    zp = f"zoompan=z='min(zoom+0.0022,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={d_frames}:s={vid_w}x{vid_h}:fps={VIDEO_FPS}"
+                elif move == 1:
+                    # Smooth zoom-out
+                    zp = f"zoompan=z='max(1.30-0.0018*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={d_frames}:s={vid_w}x{vid_h}:fps={VIDEO_FPS}"
+                elif move == 2:
+                    # Pan left -> right at slight zoom
+                    zp = f"zoompan=z='1.18':x='(iw-iw/zoom)*on/{d_frames}':y='ih/2-(ih/zoom/2)':d={d_frames}:s={vid_w}x{vid_h}:fps={VIDEO_FPS}"
+                else:
+                    # Pan right -> left at slight zoom
+                    zp = f"zoompan=z='1.18':x='(iw-iw/zoom)*(1-on/{d_frames})':y='ih/2-(ih/zoom/2)':d={d_frames}:s={vid_w}x{vid_h}:fps={VIDEO_FPS}"
+
                 cmd = [
                     FFMPEG, "-y",
                     "-loop", "1",
@@ -328,20 +346,19 @@ async def build_video(
                     "-vf", (
                         f"scale={vid_w * 2}:{vid_h * 2}:force_original_aspect_ratio=increase,"
                         f"crop={vid_w * 2}:{vid_h * 2},"
-                        f"zoompan=z='min(zoom+0.0015,1.5)'"
-                        f":x='iw/2-(iw/zoom/2)'"
-                        f":y='ih/2-(ih/zoom/2)'"
-                        f":d={d_frames}"
-                        f":s={vid_w}x{vid_h}"
+                        f"{zp},"
+                        f"setsar=1,"
+                        f"setpts=PTS-STARTPTS"
                     ),
                     "-t", f"{duration_per_image:.2f}",
                     "-c:v", "libx264",
                     "-preset", "veryfast",
                     "-pix_fmt", "yuv420p",
                     "-r", str(VIDEO_FPS),
+                    "-video_track_timescale", "90000",
                     str(scene_path),
                 ]
-                await _run_ffmpeg(cmd, f"ken_burns_{idx}")
+                await _run_ffmpeg(cmd, f"dynamic_motion_{idx}")
             scene_clips.append(scene_path)
 
         # ── STEP 2: Concatenate scenes ────────────────────────────────────

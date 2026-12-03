@@ -63,8 +63,12 @@ class CloudflareAIBackend(ImageBackend):
             "Authorization": f"Bearer {api_token}",
             "Content-Type": "application/json",
         }
+        orient_hint = (
+            "wide 16:9 landscape composition" if width > height
+            else ("square 1:1 composition" if width == height else "vertical 9:16 portrait composition")
+        )
         payload = {
-            "prompt": f"{prompt}, vertical portrait composition, cinematic lighting",
+            "prompt": f"{prompt}, {orient_hint}, cinematic lighting",
             "steps": 4,
         }
 

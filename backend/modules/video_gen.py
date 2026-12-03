@@ -12,21 +12,49 @@ Fallback chain in `real_video` / `hybrid` mode:
      so a run NEVER fails even if no API keys are configured!
 """
 
+import subprocess
 from pathlib import Path
 
 from config import get_logger, resolve_aspect_ratio
 from core.utils import get_user_conf
 from modules.image_gen import generate_images
+from modules.video_builder import FFPROBE
 
 log = get_logger("video_gen")
 
 
+def _has_valid_video_stream(path: Path) -> bool:
+    """Verify a downloaded clip actually has a playable video stream (rejects audio-only/corrupt MP4s)."""
+    if not path.exists() or path.stat().st_size < 10_000:
+        return False
+    try:
+        res = subprocess.run(
+            [
+                FFPROBE, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type,width,height",
+                "-of", "csv=p=0",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return res.returncode == 0 and "video" in (res.stdout or "")
+    except Exception:
+        return False
+
+
 def _get_video_backend_map() -> dict[str, type]:
+    from backends.video.archive_org import ArchiveOrgVideoBackend
     from backends.video.pexels import PexelsVideoBackend
     from backends.video.pixabay import PixabayVideoBackend
     from backends.video.wikimedia_video import WikimediaVideoBackend
+    from backends.video.ytdlp_broll import YtDlpBRollBackend
 
     return {
+        "ytdlp_broll": YtDlpBRollBackend,
+        "archive_org": ArchiveOrgVideoBackend,
         "pexels": PexelsVideoBackend,
         "pixabay": PixabayVideoBackend,
         "wikimedia": WikimediaVideoBackend,
@@ -64,12 +92,13 @@ async def generate_single_scene_media(
             return (out_png, None)
         return (paths[0], None)
 
-    # Real Video (or Hybrid) mode
-    primary = get_user_conf("video.backend", user_config, "pexels")
-    secondary = get_user_conf("video.fallback", user_config, "pixabay")
+    # Real Video mode — ONLY uses non-Wikimedia/Pexels/Pixabay sources (ytdlp_broll / archive_org)
+    primary = get_user_conf("video.backend", user_config, "ytdlp_broll")
+    secondary = get_user_conf("video.fallback", user_config, "archive_org")
+    disabled = {"wikimedia", "pexels", "pixabay"}
     order = []
-    for name in (primary, secondary, "pexels", "pixabay", "wikimedia"):
-        if name and name not in order:
+    for name in (primary, secondary, "ytdlp_broll", "archive_org"):
+        if name and name not in disabled and name not in order:
             order.append(name)
 
     backend_map = _get_video_backend_map()
@@ -91,18 +120,41 @@ async def generate_single_scene_media(
                 user_config=user_config,
                 exclude_ids=exclude_ids,
             )
+            saved_path = Path(saved)
+            if not _has_valid_video_stream(saved_path):
+                saved_path.unlink(missing_ok=True)
+                raise RuntimeError(f"Downloaded clip from {b_name} had no valid video stream")
             exclude_ids.add(clip_id)
-            return (Path(saved), clip_id)
+            return (saved_path, clip_id)
         except Exception as exc:
-            log.warning(f"Scene {scene_index} [{b_name}] skipped ({exc}) — trying next free source")
+            log.warning(f"Scene {scene_index} [{b_name}] skipped ({exc}) — trying next source")
 
-    # Last-resort fallback: generate a free image so the pipeline always succeeds
-    log.info(f"Scene {scene_index}: falling back to free visual image for {query!r}")
-    from backends.image.free_fallback import generate_free_fallback_image
-
+    # Fallback: generate an exact script-matched AI image via free providers
+    # (configured image backend -> Cloudflare FLUX -> Pollinations FLUX)
+    # Never crashes on Gemini Image 429 Free-Tier limit=0!
+    log.info(f"Scene {scene_index}: generating script-matched AI visual for {img_prompt[:60]!r}")
     out_png = workspace_dir / f"scene_{scene_index:02d}.png"
-    await generate_free_fallback_image(img_prompt, str(out_png), width=ar["width"], height=ar["height"])
-    return (out_png, None)
+    fallback_backends = [
+        get_user_conf("image.backend", user_config, "cloudflare_ai"),
+        "cloudflare_ai",
+        "pollinations",
+    ]
+    tried: set[str] = set()
+    for img_backend in fallback_backends:
+        if not img_backend or img_backend in tried:
+            continue
+        tried.add(img_backend)
+        try:
+            cfg_try = {**(user_config or {}), "image": {**(user_config or {}).get("image", {}), "backend": img_backend}}
+            paths = await generate_images([img_prompt], workspace_dir=workspace_dir, user_config=cfg_try)
+            if paths and paths[0].exists():
+                if paths[0] != out_png:
+                    paths[0].replace(out_png)
+                return (out_png, None)
+        except Exception as exc:
+            log.warning(f"Scene {scene_index} AI image [{img_backend}] failed ({str(exc)[:120]}) — trying next free image backend")
+
+    raise RuntimeError(f"All visual sources failed for Scene {scene_index}. Check Settings → Visual Mode / Cloudflare FLUX.")
 
 
 async def generate_scene_visuals(

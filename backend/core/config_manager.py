@@ -51,9 +51,9 @@ DEFAULT_CONFIG: dict = {
         "height": 1920,
     },
     "video": {
-        "visual_mode": "real_video",
-        "backend": "pexels",
-        "fallback": "pixabay",
+        "visual_mode": "ai_images",
+        "backend": "ytdlp_broll",
+        "fallback": "archive_org",
     },
     "pipeline": {
         "language": "hi",

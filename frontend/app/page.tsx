@@ -189,9 +189,8 @@ const IMAGE_BACKENDS = [
 ];
 
 const VIDEO_BACKENDS = [
-    { id: "pexels", label: "Pexels HD Clips (Free)" },
-    { id: "pixabay", label: "Pixabay HD Clips (Free)" },
-    { id: "wikimedia", label: "Wikimedia (Zero-Key)" },
+    { id: "ytdlp_broll", label: "YouTube Free B-Roll (Zero-Key)" },
+    { id: "archive_org", label: "Internet Archive (Zero-Key)" },
 ];
 
 const PIPELINE_STAGES = [
@@ -279,8 +278,6 @@ const ASPECT_RATIO_OPTIONS = [
 
 const CREDENTIAL_FIELDS = [
     { id: "gemini", label: "Gemini API Key", desc: "Required · Scripts, PAIR CHECK & TTS fallback" },
-    { id: "pexels", label: "Pexels API Key (Free)", desc: "Recommended · Real HD stock video clips (pexels.com/api)" },
-    { id: "pixabay", label: "Pixabay API Key (Free)", desc: "Optional · Secondary free stock video clips" },
     { id: "cloudflare_account_id", label: "Cloudflare Account ID", desc: "Free FLUX.1 Schnell image generation" },
     { id: "cloudflare_api_token", label: "Cloudflare Workers AI Token", desc: "Free FLUX.1 Schnell (~250 images/day)" },
     { id: "youtube_data", label: "YouTube Data API v3 Key", desc: "Optional · Outlier virality research" },
@@ -389,7 +386,7 @@ export default function BroadcastCreatorStudio() {
         },
         tts: { backend: "edge_tts", chatterbox_path: "", chatterbox_reference_audio: "my_voice_reference.wav", edge_tts_voice: "hi-IN-MadhurNeural", elevenlabs_voice_id: "" },
         image: { backend: "cloudflare_ai", comfyui_url: "http://127.0.0.1:8188", image_count: 6 },
-        video: { visual_mode: "real_video", backend: "pexels", fallback: "pixabay" },
+        video: { visual_mode: "ai_images", backend: "ytdlp_broll", fallback: "archive_org" },
         pipeline: { language: "hi", niche: "Any", aspect_ratio: "9:16", upload_mode: "unlisted", output_folder: "output", gemini_model: "gemini-2.5-flash", active_profile_index: 0, chrome_profiles: [], trim_silence: true, auto_publish: true },
         channel_voice: {
             channel_name: "",
@@ -501,7 +498,7 @@ export default function BroadcastCreatorStudio() {
                         api_keys: { ...prev.api_keys, ...(data.api_keys || {}) },
                         tts: { ...prev.tts, ...(data.tts || {}) },
                         image: { ...prev.image, ...(data.image || {}) },
-                        video: { ...(prev.video || { visual_mode: "real_video", backend: "pexels", fallback: "pixabay" }), ...(data.video || {}) },
+                        video: { ...(prev.video || { visual_mode: "ai_images", backend: "ytdlp_broll", fallback: "archive_org" }), ...(data.video || {}) },
                         pipeline: { ...prev.pipeline, ...(data.pipeline || {}) },
                         channel_voice: { ...prev.channel_voice, ...(data.channel_voice || {}) },
                     }));
@@ -1646,27 +1643,27 @@ export default function BroadcastCreatorStudio() {
                                             <div className="segmented" style={{ width: "fit-content" }}>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "pexels", fallback: "pixabay" }), visual_mode: "real_video" } })}
-                                                    className={`seg-btn ${(settings.video?.visual_mode || "real_video") === "real_video" ? "active" : ""}`}
+                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "ytdlp_broll", fallback: "archive_org" }), visual_mode: "ai_images" } })}
+                                                    className={`seg-btn ${(settings.video?.visual_mode || "ai_images") === "ai_images" ? "active" : ""}`}
                                                 >
-                                                    Real Video Clips (Free)
+                                                    AI Visuals + Dynamic Motion (Best Match)
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "pexels", fallback: "pixabay" }), visual_mode: "ai_images" } })}
-                                                    className={`seg-btn ${settings.video?.visual_mode === "ai_images" ? "active" : ""}`}
+                                                    onClick={() => setSettings({ ...settings, video: { ...(settings.video || { backend: "ytdlp_broll", fallback: "archive_org" }), visual_mode: "real_video" } })}
+                                                    className={`seg-btn ${settings.video?.visual_mode === "real_video" ? "active" : ""}`}
                                                 >
-                                                    AI Images (Ken Burns)
+                                                    YouTube B-Roll Clips (Zero-Key)
                                                 </button>
                                             </div>
-                                            {(settings.video?.visual_mode || "real_video") === "real_video" && (
+                                            {settings.video?.visual_mode === "real_video" && (
                                                 <div className="choice-grid">
                                                     {VIDEO_BACKENDS.map((b) => (
                                                         <button
                                                             key={b.id}
                                                             type="button"
-                                                            onClick={() => setSettings({ ...settings, video: { ...(settings.video || { visual_mode: "real_video", fallback: "pixabay" }), backend: b.id } })}
-                                                            className={`choice-btn ${(settings.video?.backend || "pexels") === b.id ? "active" : ""}`}
+                                                            onClick={() => setSettings({ ...settings, video: { ...(settings.video || { visual_mode: "real_video", fallback: "archive_org" }), backend: b.id } })}
+                                                            className={`choice-btn ${(settings.video?.backend || "ytdlp_broll") === b.id ? "active" : ""}`}
                                                         >
                                                             {b.label}
                                                         </button>
